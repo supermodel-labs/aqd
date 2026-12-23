@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the aqd CLI on an Apple silicon Mac:
+# Install the aqd CLI on an Apple silicon Mac with macOS 15 or later:
 #
 #   curl -fsSL https://aquaduck.ai/install.sh | sh
 #
@@ -33,6 +33,8 @@ check_machine() {
   [ "$(uname -s)" = "Darwin" ] || die "aqd runs on Apple silicon Macs for now. Linux and Windows are coming soon."
   # uname -m says x86_64 in a terminal running under Rosetta; this asks the hardware.
   [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = "1" ] || die "aqd needs an Apple silicon Mac (M1 or later)."
+  macos=$(sw_vers -productVersion 2>/dev/null || echo 0)
+  [ "${macos%%.*}" -ge 15 ] 2>/dev/null || die "aqd needs macOS 15 or later (this Mac has macOS $macos)."
   command -v curl >/dev/null 2>&1 || die "curl is required."
   command -v shasum >/dev/null 2>&1 || die "shasum is required."
 }

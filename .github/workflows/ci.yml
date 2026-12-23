@@ -11,7 +11,10 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-latest
+    # The oldest macOS aqd supports, built the same way as releases.
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
     steps:
       - uses: actions/checkout@v4
 

@@ -29,7 +29,7 @@ curl http://127.0.0.1:3716/v1/chat/completions \
 
 ## Install
 
-On an Apple silicon Mac:
+On an Apple silicon Mac with macOS 15 or later:
 
 ```bash
 curl -fsSL https://aquaduck.ai/install.sh | sh
@@ -39,7 +39,7 @@ It installs the latest release. Running it again upgrades `aqd`. Or download the
 
 | Platform | Archive |
 | --- | --- |
-| macOS, Apple silicon | `aqd-aarch64-apple-darwin.tar.gz` (includes `mlx-sidecar/`, the MLX runtime) |
+| macOS 15+, Apple silicon | `aqd-aarch64-apple-darwin.tar.gz` (includes `mlx-sidecar/`, the MLX runtime) |
 
 Extract it and keep `mlx-sidecar/` in the same folder as `aqd`. To build from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
