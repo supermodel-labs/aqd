@@ -4,7 +4,16 @@ This guide installs aqd, serves a model on one machine, then shows a LAN of your
 
 ## 1. Install
 
-aqd runs on Apple silicon Macs, with Linux and Windows support coming soon (see our [Contributing](../CONTRIBUTING.md) guide to help). Download `aqd-aarch64-apple-darwin.tar.gz` from [Releases](https://github.com/supermodel-labs/aqd/releases) and extract it:
+aqd runs on Apple silicon Macs, with Linux and Windows support coming soon (see our [Contributing](../CONTRIBUTING.md) guide to help). Install the latest release:
+
+```bash
+curl -fsSL https://aquaduck.ai/install.sh | sh
+aqd --version
+```
+
+The script installs aqd with an `aqd` command in `~/.local/bin`, and adds that folder to your PATH if needed. Run it again to upgrade. [scripts/install.sh](../scripts/install.sh) lists its other settings.
+
+To install by hand instead, download `aqd-aarch64-apple-darwin.tar.gz` from [Releases](https://github.com/supermodel-labs/aqd/releases) and extract it:
 
 ```bash
 mkdir -p ~/aqd && tar -xzf aqd-aarch64-apple-darwin.tar.gz -C ~/aqd
