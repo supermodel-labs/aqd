@@ -1,0 +1,23 @@
+[package]
+name = "aqd-profile"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+description = "Machine x model tuning profiles (~/.aqd/profiles), loaded once per worker"
+
+[features]
+# Honour AQD_* tuning and development variables (development and benchmarking builds only).
+dev-overrides = []
+
+[dependencies]
+anyhow = { workspace = true }
+aqd-crypto = { workspace = true }
+aqd-hardware = { workspace = true }
+aqd-model-package = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = "0.8"
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

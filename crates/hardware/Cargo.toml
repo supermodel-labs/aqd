@@ -1,0 +1,13 @@
+[package]
+name = "aqd-hardware"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+description = "Host memory budget detection (Metal recommended working set, GPU VRAM, RAM offload)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]

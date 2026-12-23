@@ -1,0 +1,6 @@
+# Inference-only sidecar deps. Publish/convert uses requirements.txt.
+mlx>=0.32.3
+# Same Inkling pin as requirements.txt (mlx-lm#2086).
+mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@e2b5bbd3bd9d186dea895e60802aa765e70b9d93
+numpy>=1.26
+safetensors>=0.4

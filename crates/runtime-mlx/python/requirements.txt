@@ -1,0 +1,7 @@
+mlx>=0.32.3
+# Inkling 2 Mini (model_type inkling2_loop) is not in a released mlx-lm.
+# ml-explore/mlx-lm#2086 adds it, including NVFP4/MXFP8 expert weights.
+mlx-lm @ git+https://github.com/ml-explore/mlx-lm.git@e2b5bbd3bd9d186dea895e60802aa765e70b9d93
+numpy>=1.26
+safetensors>=0.4
+huggingface_hub>=0.24

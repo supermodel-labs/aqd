@@ -1,0 +1,64 @@
+[workspace]
+resolver = "2"
+members = [
+    "aqd",
+    "crates/proto",
+    "crates/crypto",
+    "crates/model-package",
+    "crates/stage-wire",
+    "crates/control-wire",
+    "crates/coordinator",
+    "crates/worker",
+    "crates/runtime-llama",
+    "crates/runtime-mlx",
+    "crates/gguf-shard",
+    "crates/hardware",
+    "crates/profile",
+]
+
+[workspace.package]
+version = "0.4.0"
+edition = "2021"
+license-file = "LICENSE"
+repository = "https://github.com/supermodel-labs/aqd"
+
+[workspace.dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["json"] }
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+futures = "0.3"
+hex = "0.4"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+
+aqd-crypto = { path = "crates/crypto" }
+aqd-proto = { path = "crates/proto" }
+aqd-model-package = { path = "crates/model-package" }
+aqd-stage-wire = { path = "crates/stage-wire" }
+aqd-control-wire = { path = "crates/control-wire" }
+aqd-coordinator = { path = "crates/coordinator" }
+aqd-hardware = { path = "crates/hardware" }
+aqd-profile = { path = "crates/profile" }
+aqd-worker = { path = "crates/worker" }
+aqd-runtime-llama = { path = "crates/runtime-llama", default-features = false }
+aqd-runtime-mlx = { path = "crates/runtime-mlx" }
+aqd-gguf-shard = { path = "crates/gguf-shard" }
+
+[patch.crates-io]
+# iroh 0.98 pins sha2/sha1 to 0.11.0-rc.5, which conflicts with hf-hub's sha2 ^0.11.
+iroh-base = { path = "third-party/iroh-base" }
+llama-cpp-2 = { path = "third-party/llama-cpp-2" }
+llama-cpp-sys-2 = { path = "third-party/llama-cpp-sys-2" }

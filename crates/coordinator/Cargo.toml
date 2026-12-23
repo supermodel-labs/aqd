@@ -1,0 +1,30 @@
+[package]
+name = "aqd-coordinator"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+description = "Plans, admits, schedules and streams inference across workers (single node or layer split)"
+
+[dependencies]
+anyhow = { workspace = true }
+async-trait = "0.1"
+axum = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+ed25519-dalek = { workspace = true }
+aqd-control-wire = { workspace = true }
+aqd-crypto = { workspace = true }
+aqd-model-package = { workspace = true }
+aqd-proto = { workspace = true }
+aqd-hardware = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+futures = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }

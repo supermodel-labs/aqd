@@ -1,0 +1,35 @@
+[package]
+name = "aqd-runtime-llama"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[features]
+default = []
+metal = ["llama-cpp-2/metal"]
+cuda = ["llama-cpp-2/cuda"]
+# llama-cpp-2 0.1.154 gates MTP + chat-template FFI on `common`.
+
+[dependencies]
+aqd-profile = { workspace = true }
+anyhow = { workspace = true }
+encoding_rs = "0.8"
+half = "2.4"
+llama-cpp-2 = { version = "0.1.154", features = ["common"] }
+llama-cpp-sys-2 = "0.1.154"
+gguf-rs-lib = "0.2.5"
+aqd-proto = { workspace = true }
+aqd-crypto = { path = "../crypto" }
+aqd-model-package = { workspace = true }
+aqd-gguf-shard = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "golden_split"
+path = "tests/golden_split.rs"

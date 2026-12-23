@@ -1,0 +1,20 @@
+[package]
+name = "aqd-runtime-mlx"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+aqd-profile = { workspace = true }
+anyhow = { workspace = true }
+aqd-model-package = { workspace = true }
+aqd-proto = { workspace = true }
+aqd-runtime-llama = { workspace = true, default-features = false }
+base64 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

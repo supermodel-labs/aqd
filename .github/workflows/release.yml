@@ -1,0 +1,36 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build -p aqd --release --locked
+
+      - name: Bundle MLX runtime
+        run: bash scripts/bundle-mlx-sidecar.sh target/release/mlx-sidecar
+
+      - name: Package archive
+        run: |
+          mkdir -p dist
+          cp LICENSE NOTICE target/release/
+          tar -czf dist/aqd-aarch64-apple-darwin.tar.gz -C target/release aqd mlx-sidecar LICENSE NOTICE
+          (cd dist && shasum -a 256 *.tar.gz > SHA256SUMS)
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

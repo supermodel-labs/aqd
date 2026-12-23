@@ -1,0 +1,25 @@
+[package]
+name = "aqd-gguf-shard"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+gguf-rs-lib = "0.2.5"
+aqd-model-package = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lib]
+name = "aqd_gguf_shard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gguf-shard"
+path = "src/main.rs"

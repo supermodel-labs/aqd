@@ -1,0 +1,325 @@
+# Default value of every tuning setting. Compiled into aqd; the engines hold no defaults of their own.
+#
+# A profile (~/.aqd/profiles/<package>.toml) only lists settings it changes; every other setting runs at the value
+# here. src/schema.rs lists the settings, their engine variables and allowed values; a test checks that every
+# setting has a default here and that each default is allowed.
+#
+# Each table is one setting:
+#   default               every engine and model
+#   gguf / mlx            this engine only (settings both engines read)
+#   [<key>.model_type]    MLX models whose config.json has this `model_type`
+#   [<key>.architecture]  GGUF models whose file has this `general.architecture`
+# The most specific value wins (model_type / architecture, then engine, then default).
+#
+# "computed" = the engine works the value out at run time (the comment says how); aqd passes nothing for it.
+#
+# Changing a value changes what runs for every profile that does not set it. Profiles record the aqd build they were
+# measured with, so `aqd profile show` and verify report the change.
+
+# ---------------------------------------------------------------------------------------------------------------------
+# GGUF (llama.cpp)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# Concurrent sequences in one batched forward; below 2 turns batching off. Capped at 16.
+[llama_batch]
+default = 4
+
+# Verify rows per batched round the draft-depth policy aims for. M5 Pro: forward cost is flat for 1-8 rows and
+# steps up at 9 and 17.
+[llama_batch_rows]
+default = 8
+
+# KV capacity of the batched context: the model's context size (never less).
+[llama_batch_ctx]
+default = "computed"
+
+# Batched contexts (llama_batch, split stages) attend with llama.cpp's "Flash Attention over K/V rows" kernel. M5 Pro,
+# 4 concurrent, on vs off: gemma-4 26B-A4B c4 141.9 vs 129.3, Llama 3.2 3B 313.2 vs 295.6, Qwen3.8 27B 50.1 vs 49.0, c1
+# unchanged. MLA attention (deepseek2: GLM-4.7-Flash) is slower with it: c1 54.3 vs 60.3, c4 88.5 vs 91.3.
+[llama_kv_rows]
+default = true
+
+[llama_kv_rows.architecture]
+deepseek2 = false
+
+# Split stage batch slots: concurrent requests one stage batches into a forward; below 2 turns batching off.
+[split_batch_slots]
+default = 4
+
+# Split stage: how long the first stage waits to gather requests into one batch.
+[split_batch_gather_ms]
+default = 3.0
+
+# Split stage: verify rows per batched MTP round.
+[split_mtp_rows]
+default = 8
+
+# Split stage: rows a decode request may roll back (MTP drafts across the pipe). Capped at 15.
+[split_rollback]
+default = 3
+
+# MTP draft depth: the model package's `mtp.n_max` (model-package.json).
+[mtp_n_max]
+default = "computed"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Both engines
+# ---------------------------------------------------------------------------------------------------------------------
+
+# Split prefill chunk. GGUF: 512 tokens per batch (never below the gateway's chunk), so a stage reads its weights
+# once per 512 tokens rather than once per 64. MLX: chosen per model and stage at run time.
+[split_prefill_chunk]
+gguf = 512
+mlx = "computed"
+
+# MTP drafts across a split (layer-split serving).
+[split_mtp]
+default = true
+
+# ---------------------------------------------------------------------------------------------------------------------
+# MLX: speculative decoding
+# ---------------------------------------------------------------------------------------------------------------------
+
+# Speculative decoding with the package's MTP head.
+[mtp]
+default = true
+
+# Fixed MTP draft depth (when the depth does not adapt). Capped at 3.
+[mtp_depth]
+default = 1
+
+[mtp_depth.model_type]
+# Qwen3.6-35B-A3B: depth 2 beat depth 1 by 4% and depth 3 by 8% (same-process interleaved, greedy and temp 0.6).
+qwen3_5_moe = 2
+
+# Adaptive draft depth: "auto" = dense MTP heads adapt, MoE heads keep the fixed depth; "all" = MoE heads adapt too;
+# "0" = never; "1" = as "auto".
+[mtp_adapt]
+default = "auto"
+
+# Cap on the adaptive draft depth.
+[mtp_max_depth]
+default = 7
+
+# Relative verify cost by rows (1, 2, ... 8 rows), for the adaptive depth. `aqd profile tune` sets the measured
+# curve for dense models.
+[mtp_costs]
+default = [1.0, 1.08, 1.16, 1.24, 1.38, 1.56, 1.73, 1.92]
+
+[mtp_costs.model_type]
+qwen3_5_moe = [1.0, 1.38, 1.61, 1.91, 2.47, 2.83, 3.26, 3.36]
+
+# Cost of one drafted token, relative to one forward.
+[mtp_draft_cost]
+default = 0.03
+
+[mtp_draft_cost.model_type]
+qwen3_5_moe = 0.055
+
+# Draft over token ids [0, N) only (lossless: the verifier samples); 0 = the full vocabulary. Qwen's 248K vocabulary:
+# 0.9 ms less per draft, acceptance checked at 32K and 64K on Qwen3.6-35B-A3B.
+[mtp_draft_vocab]
+default = 0
+
+[mtp_draft_vocab.model_type]
+qwen3_5 = 65536
+qwen3_5_moe = 65536
+
+[mtp_stoch]
+default = true
+
+# Multi-row matmul kernel for MTP verify (dense models with adaptive depth).
+[mtp_rows_kernel]
+default = true
+
+# Overlap host graph building with GPU work inside an MTP step: the verify submits its hidden state every N layers.
+# Same ops, same results; 0 disables.
+[spec_pipeline]
+default = 10
+
+# DSpark: speculative decoding for Inkling models (min_acc and cool gate it: running accepted-per-step floor, and
+# tokens decoded plainly before speculation is tried again).
+[dspark]
+default = false
+
+[dspark_k]
+default = 3
+
+[dspark_cool]
+default = 48
+
+[dspark_costs]
+default = [1.0, 1.22, 1.38, 1.57, 1.77, 2.0, 2.22, 2.45]
+
+[dspark_draft_cost]
+default = [0.125, 0.016]
+
+[dspark_min_acc]
+default = 0.8
+
+[dspark_vocab]
+default = 0
+
+[dspark_bits]
+default = 8
+
+[dspark_adapt]
+default = true
+
+[dspark_stoch]
+default = true
+
+# ---------------------------------------------------------------------------------------------------------------------
+# MLX: prefill and caches
+# ---------------------------------------------------------------------------------------------------------------------
+
+# Prefill chunk size (tokens per forward).
+[prefill_step]
+default = 2048
+
+[prefill_step.model_type]
+# Expert matmuls get more tokens per expert in larger chunks. Qwen3.6-35B-A3B: +7% prefill at 16K vs 2048 (8192 was
+# +10% but ran out of GPU memory on a 32K prompt through the batch path). Inkling-2-Mini: +3%.
+qwen3_5_moe = 4096
+inkling2_loop = 4096
+
+# In-memory prefix cache budget. `aqd profile tune` sets it from this machine's memory.
+[prefix_cache_gb]
+default = 12.0
+
+[prefix_min_tokens]
+default = 256
+
+[prefix_disk_gb]
+default = 64.0
+
+[prefix_disk_min_tokens]
+default = 1024
+
+# ---------------------------------------------------------------------------------------------------------------------
+# MLX: split serving
+# ---------------------------------------------------------------------------------------------------------------------
+
+# Split stage batching on or off (rows per pass: split_batch_rows).
+[split_batch]
+default = true
+
+[split_batch_rows]
+default = 16
+
+[split_mtp_depth]
+default = "auto"
+
+[split_mtp_max_depth]
+default = 3
+
+# Activations between stages. "f16" changes output (needs allow_output_change).
+[split_wire]
+default = "bf16"
+
+[split_fused]
+default = true
+
+[split_rows_kernel]
+default = false
+
+# ---------------------------------------------------------------------------------------------------------------------
+# MLX: kernel variants (true = aqd's kernel, false = stock mlx-lm)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[add_norm]
+default = true
+
+[attn_qkv]
+default = true
+
+[qwen_fuse]
+default = true
+
+[moe_glue]
+default = true
+
+[ssm_mask_drop]
+default = true
+
+[gdn_decode]
+default = true
+
+[gdn_rows]
+default = true
+
+[f32_rows]
+default = true
+
+# ---------------------------------------------------------------------------------------------------------------------
+# MLX: Inkling
+# ---------------------------------------------------------------------------------------------------------------------
+
+[inkling_stack_rows]
+default = 8
+
+[inkling_dconv]
+default = true
+
+[inkling_fast_moe]
+default = true
+
+[inkling_linear_ring]
+default = true
+
+[inkling_mg_fused]
+default = true
+
+[inkling_mgb]
+default = true
+
+[inkling_router_rows]
+default = true
+
+[inkling_sconv_verify]
+default = true
+
+[inkling_sdpa_attn]
+default = true
+
+[inkling_splitk_attn]
+default = true
+
+# 8-bit copies of Inkling's bf16 weights. Lossy, so opt-in: a profile may set it only with allow_output_change = true,
+# and the tune never picks it (32K-token KL 0.00306 vs a 0.00256 bf16 noise floor, top-1 agreement 95.9%).
+[inkling_q8]
+default = false
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Kernel constants (searched only by `aqd profile tune --with-kernels` or `--kernels-only`)
+# ---------------------------------------------------------------------------------------------------------------------
+
+# GGUF, Metal: simdgroups per threadgroup of the multi-row matmul (2-8 rows). Upstream's value; its comment says the
+# best value is unknown. M5 Pro, Qwen3.8 27B Q4_K_M: 4 and 8 within noise of 2.
+[metal_mv_ext_nsg]
+default = 2
+
+# GGUF, Metal: fewest rows at which K-quants (Q2_K..Q6_K) use the multi-row matmul; below it they run the one-row
+# kernel per row. 9 = never. Upstream's value. M5 Pro, Qwen3.8 27B Q4_K_M: 2 within noise of 4.
+[metal_mv_ext_kq_min]
+default = 4
+
+# GGUF, Metal: simdgroups per threadgroup of the one-row matmul, per quant type. Upstream's values.
+[metal_mv_nsg_q4_k]
+default = 2
+
+[metal_mv_nsg_q5_k]
+default = 2
+
+[metal_mv_nsg_q6_k]
+default = 2
+
+[metal_mv_nsg_iq4_nl]
+default = 2
+
+[metal_mv_nsg_iq4_xs]
+default = 2
+
+# MLX, Inkling: simdgroups per threadgroup of the fast MoE expert kernels (inkling_fast_moe).
+[inkling_moe_sgs]
+default = 4

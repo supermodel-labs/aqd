@@ -1,0 +1,49 @@
+[package]
+name = "aqd"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[[bin]]
+name = "aqd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = { workspace = true }
+rand = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+fd-lock = "4"
+oauth2 = { version = "5", default-features = false, features = ["reqwest"] }
+webbrowser = "1"
+aqd-model-package = { workspace = true }
+aqd-coordinator = { workspace = true }
+aqd-crypto = { workspace = true }
+aqd-hardware = { workspace = true }
+aqd-profile = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+toml = "0.8"
+aqd-runtime-llama = { workspace = true, default-features = false }
+aqd-runtime-mlx = { workspace = true }
+aqd-gguf-shard = { workspace = true }
+aqd-worker = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "http2"] }
+url = "2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+
+[features]
+# Honour AQD_* tuning and development variables. Development and benchmarking builds only; never in releases.
+dev-overrides = ["aqd-profile/dev-overrides"]
+
+[dev-dependencies]
+tempfile = "3"

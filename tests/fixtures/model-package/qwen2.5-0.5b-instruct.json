@@ -1,0 +1,33 @@
+{
+  "model_id": "qwen2.5-0.5b-instruct-q4_k_m",
+  "family": "qwen2",
+  "total_bytes": 491400032,
+  "n_layers": 24,
+  "hidden_dim": 896,
+  "n_kv_heads": 2,
+  "vocab_size": 151936,
+  "valid_split_layers": [12],
+  "shards": [
+    {
+      "path": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "layer_start": 0,
+      "layer_end": 23,
+      "bytes": 491400032,
+      "sha256": "c3d4e5f6789012345678901234567890abcdef1234567890abcdef1234567890"
+    }
+  ],
+  "weight_samples": [
+    {"offset": 0, "len": 65536, "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
+    {"offset": 4096, "len": 65536, "sha256": "2222222222222222222222222222222222222222222222222222222222222222"},
+    {"offset": 8192, "len": 65536, "sha256": "3333333333333333333333333333333333333333333333333333333333333333"},
+    {"offset": 16384, "len": 65536, "sha256": "4444444444444444444444444444444444444444444444444444444444444444"},
+    {"offset": 32768, "len": 65536, "sha256": "5555555555555555555555555555555555555555555555555555555555555555"},
+    {"offset": 65536, "len": 65536, "sha256": "6666666666666666666666666666666666666666666666666666666666666666"},
+    {"offset": 131072, "len": 65536, "sha256": "7777777777777777777777777777777777777777777777777777777777777777"},
+    {"offset": 262144, "len": 65536, "sha256": "8888888888888888888888888888888888888888888888888888888888888888"},
+    {"offset": 524288, "len": 65536, "sha256": "9999999999999999999999999999999999999999999999999999999999999999"},
+    {"offset": 1048576, "len": 65536, "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"offset": 2097152, "len": 65536, "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    {"offset": 4194304, "len": 65536, "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+  ]
+}

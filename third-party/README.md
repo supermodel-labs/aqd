@@ -1,0 +1,30 @@
+# Third-party dependencies
+
+## llama-cpp-sys-2 / llama-cpp-2 (patched)
+
+Physical layer-split inference requires upstream GGUF shards **without** `output_norm`.
+Stock llama.cpp requires that tensor and always applies final RMS norm before embedding export.
+
+The Rust crates stay at `llama-cpp-sys-2@0.1.154` / `llama-cpp-2@0.1.154`. The C++ tree under `llama.cpp/` is ggml-org master `79c69f4` (2026-11-24), which includes `inkling2`, `inkling2_loop` (Inkling 2 Mini, including the NVFP4 loop-pass scale fix), and upstream `qwen4exp`. aqd then re-applies:
+
+1. **`llama-graph.cpp`**: `build_norm` is a no-op when both weight tensors are absent (pre-norm boundary export).
+2. **`llama.cpp/src/models/*.cpp`**: `output_norm.weight` is `TENSOR_NOT_REQUIRED` at load time.
+3. **`build.rs`**: compile restored `wrapper_oai.cpp`; `-Wno-unused-function` on the OAI wrapper (upstream jinja headers; harmless noise).
+4. **`qwen35.cpp` / `qwen35moe.cpp` / `qwen3next.cpp` / `qwen4exp.cpp`**: hybrid models read `aqd.layer_global_start` so physical layer shards keep correct SSM vs full-attention typing after block renumbering.
+5. **OpenAI chat FFI**: `wrapper_oai.h` / `wrapper_oai.cpp` restored from llama-cpp-sys-2 0.1.146 (upstream deleted them in 0.1.147). `common_chat_msg_diff_to_json_oaicompat` is inlined because llama.cpp moved it into llama-server. The PEG grammar is an in-memory `llama_rs_peg_parser` handle (`ChatParser`), since this llama.cpp no longer serializes the arena to a string.
+6. **`qwen4exp` residual handoff**: full-model `n_embd_out` stays `n_embd`. Physical upstream shards (no real `output` weight) set `n_embd_out` to `hc×n_embd`, skip `hc_head`, and export the wide residual. Downstream shards with `aqd.layer_global_start` set `n_embd_inp` to `hc×n_embd` and import that residual. The MTP graph sizes its hidden state as `hc×n_embd` on its own, so a full model can keep the mixed-stream width.
+7. **`llama-model-loader.cpp`**: mmap loads `pread` the file in 8 MiB chunks, then load tensors in file-offset order.
+8. **`common/chat.cpp` / `common/peg-parser.cpp`**: a failed PEG parse keeps nodes from the matched prefix, returns that salvage, and otherwise returns the raw text. It does not throw.
+
+`./scripts/vendor-llama-cpp.sh` rsyncs crates.io 0.1.154 first and **drops** the `79c69f4` tree plus items 6–8. Do not run it to refresh this pin.
+
+`llama-cpp-2@0.1.154` is vendored with the matching `openai` module and `ChatTemplateResult` helpers restored from 0.1.146. Native MTP is `llama_cpp_2::speculative::MtpSpeculative` behind the `common` feature.
+
+Regenerate after upgrading the crates.io version:
+
+```bash
+# fetch both 0.1.154 crates plus 0.1.146 (OpenAI sources)
+./scripts/vendor-llama-cpp.sh
+```
+
+The workspace `[patch.crates-io]` in the root `Cargo.toml` redirects `llama-cpp-2` and `llama-cpp-sys-2` to these directories.

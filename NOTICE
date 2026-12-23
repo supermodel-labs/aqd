@@ -1,0 +1,31 @@
+aqd
+Copyright (c) 2026 Aquaduck
+
+aqd's own code is licensed under MITNC-1.0 (see LICENSE). This repository also
+includes third-party code under its own licenses, listed below. Their licenses
+are unchanged and apply to those files only.
+
+third-party/llama-cpp-sys-2/llama.cpp
+  llama.cpp and ggml, Copyright (c) 2023-2026 The ggml authors.
+  MIT License: third-party/llama-cpp-sys-2/llama.cpp/LICENSE
+  Patched for layer-split inference; see third-party/README.md.
+  Libraries bundled inside it keep the licenses in their own files:
+    vendor/cpp-httplib (MIT, vendor/cpp-httplib/LICENSE)
+    vendor/nlohmann (MIT, licenses/LICENSE-jsonhpp)
+    vendor/miniaudio (public domain or MIT-0)
+    vendor/stb (public domain or MIT)
+    vendor/sheredom (public domain)
+
+third-party/llama-cpp-sys-2 and third-party/llama-cpp-2
+  llama-cpp-rs, Copyright (c) Dial AI.
+  MIT OR Apache-2.0: LICENSE-MIT and LICENSE-APACHE in each folder.
+  Patched; see third-party/README.md.
+
+third-party/iroh-base
+  iroh, Copyright 2025 N0, INC.
+  MIT OR Apache-2.0: third-party/iroh-base/LICENSE-MIT and LICENSE-APACHE.
+  Patched to relax a dependency pin.
+
+Release builds for macOS also bundle a Python runtime with MLX in mlx-sidecar/
+(python-build-standalone, mlx, mlx-lm, numpy, safetensors and their
+dependencies), each under its own license.
