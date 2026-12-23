@@ -27,3 +27,20 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+  # aqd releases are macOS-only for now. This keeps the workspace building and passing its tests on Linux: arc builds
+  # aqd's coordinator crates there, and it prepares for Linux support. llama.cpp builds for the CPU.
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace --locked
+
+      - name: Test
+        run: cargo test --workspace --locked
