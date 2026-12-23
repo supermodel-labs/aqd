@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-latest
+    # aqd supports macOS 15 and later. The deployment target sets that minimum for the Rust and llama.cpp code; pip
+    # picks MLX wheels for the runner's macOS, so the runner is pinned too.
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
     steps:
       - uses: actions/checkout@v4
 
@@ -21,6 +25,14 @@ jobs:
 
       - name: Bundle MLX runtime
         run: bash scripts/bundle-mlx-sidecar.sh target/release/mlx-sidecar
+
+      - name: Check everything runs on macOS 15
+        run: |
+          minos=$(vtool -show-build target/release/aqd | awk '/minos/ {print $2}')
+          [ "$minos" = "15.0" ] || { echo "::error::aqd needs macOS $minos, expected 15.0"; exit 1; }
+          newer=$(grep -h '^Tag:' target/release/mlx-sidecar/lib/python3*/site-packages/*.dist-info/WHEEL \
+            | grep -E 'macosx_(1[6-9]|[2-9][0-9])_' || true)
+          [ -z "$newer" ] || { echo "::error::wheels need a newer macOS than 15:"; echo "$newer"; exit 1; }
 
       - name: Package archive
         run: |

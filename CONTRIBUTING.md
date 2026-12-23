@@ -26,7 +26,7 @@ For a feature request, describe the problem you want solved and how you would us
 You need:
 
 - Rust, stable (`rustup` recommended).
-- An Apple silicon Mac. aqd does not build for other platforms yet.
+- An Apple silicon Mac with macOS 15 or later. aqd does not build for other platforms yet.
 - CMake and the Xcode Command Line Tools (`xcode-select --install`), for llama.cpp.
 - For MLX models: `curl` and network access, to fetch a standalone Python and the MLX packages.
 

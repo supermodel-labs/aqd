@@ -4,7 +4,7 @@ This guide installs aqd, serves a model on one machine, then shows a LAN of your
 
 ## 1. Install
 
-aqd runs on Apple silicon Macs, with Linux and Windows support coming soon (see our [Contributing](../CONTRIBUTING.md) guide to help). Install the latest release:
+aqd runs on Apple silicon Macs with macOS 15 or later, with Linux and Windows support coming soon (see our [Contributing](../CONTRIBUTING.md) guide to help). Install the latest release:
 
 ```bash
 curl -fsSL https://aquaduck.ai/install.sh | sh
