@@ -29,7 +29,13 @@ curl http://127.0.0.1:3716/v1/chat/completions \
 
 ## Install
 
-Download the archive for your platform from [Releases](https://github.com/supermodel-labs/aqd/releases):
+On an Apple silicon Mac:
+
+```bash
+curl -fsSL https://aquaduck.ai/install.sh | sh
+```
+
+It installs the latest release. Running it again upgrades `aqd`. Or download the archive for your platform from [Releases](https://github.com/supermodel-labs/aqd/releases):
 
 | Platform | Archive |
 | --- | --- |

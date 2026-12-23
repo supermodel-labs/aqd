@@ -48,6 +48,8 @@ fi
 mkdir -p "$(dirname "$DEST")"
 rm -rf "$DEST"
 cp -a "$SRC" "$DEST"
+# Absolute from here on: the import check below runs from inside DEST, and callers often pass a relative path.
+DEST="$(cd "$DEST" && pwd)"
 
 PYTHON="$DEST/bin/python3"
 echo "Installing MLX runtime into $DEST..."
