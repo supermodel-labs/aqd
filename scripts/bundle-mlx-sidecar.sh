@@ -60,4 +60,6 @@ cp "$ENGINE" "$DEST/mlx_engine.py"
 cp "$ROOT/crates/runtime-mlx/python/mlx_split.py" "$ROOT/crates/runtime-mlx/python/mlx_quant.py" "$DEST/"
 
 (cd "$DEST" && "$PYTHON" -c "import numpy, mlx, mlx_lm, mlx_split, mlx_quant; print('mlx sidecar ok')")
+# Stamp last, once the install works: aqd compares it with its own requirements and updates a stale sidecar.
+cp "$REQ" "$DEST/requirements-runtime.txt"
 echo "Bundled MLX sidecar -> $DEST"
