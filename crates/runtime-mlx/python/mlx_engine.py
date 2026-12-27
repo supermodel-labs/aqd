@@ -4999,6 +4999,12 @@ def _install_qwen35_fusions(model) -> int:
 _ADD_NORM = [None]
 
 
+def _add_norm_width_ok(d: int) -> bool:
+    """aqd_add_rms_norm runs one threadgroup of d // 4 threads per row, and Metal caps a threadgroup at 1024 threads
+    (Qwen3.8-27B's 5120 needs 1280): wider models take the unfused path."""
+    return d % 128 == 0 and d // 4 <= 1024
+
+
 def _install_add_norm_decode(model) -> bool:
     """Decode steps (<= _DECODE_ROWS tokens per row) of qwen3_5 / qwen3_5_moe: each residual add and the RMSNorm
     after it run as one kernel (h = x + r; n = rms_norm(h)), mirroring mlx's rms_single_row exactly (512 threads x 4
@@ -5064,7 +5070,7 @@ def _install_add_norm_decode(model) -> bool:
         d = h.shape[-1]
         if (
             cache is None or h.ndim != 3 or h.shape[1] > _DECODE_ROWS or h.dtype != mx.bfloat16
-            or d % 128 or d // 4 > 1024 or _ADD_NORM[0] is None
+            or not _add_norm_width_ok(d) or _ADD_NORM[0] is None
             or getattr(self, "pipeline_size", 1) != 1 or self.fa_idx is None or self.ssm_idx is None
             or any(not isinstance(L, Q.DecoderLayer) for L in self.layers)
         ):
@@ -6530,7 +6536,7 @@ class MlxEngine:
             ssm_mask = ssm_c.make_mask(h.shape[1]) if ssm_c and hasattr(ssm_c, "make_mask") else None
             add_norm = _ADD_NORM[0]
             if (add_norm is not None and h.ndim == 3 and h.shape[1] <= _DECODE_ROWS and h.dtype == mx.bfloat16
-                    and h.shape[-1] % 128 == 0 and _setting("AQD_SPLIT_FUSED") not in ("0", "false", "no")):
+                    and _add_norm_width_ok(h.shape[-1]) and _setting("AQD_SPLIT_FUSED") not in ("0", "false", "no")):
                 # decode / verify rows: the single-node decode loop (fused residual add + RMSNorm, bit-identical;
                 # verify rows submit every _SPEC_PIPELINE[0] layers so the GPU starts while the rest is built).
                 # A final stage also returns the post-norm hidden from the last fused add (see _split_post_norm).
@@ -6585,7 +6591,8 @@ class MlxEngine:
         if ok is None:
             dk = _GDN_DECODE[0]
             layers = self._inner().layers
-            ok = bool(layers) and any(getattr(L, "is_linear", None) is True for L in layers) and any(
+            ok = bool(layers) and _add_norm_width_ok(self._model_hidden) and any(
+                getattr(L, "is_linear", None) is True for L in layers) and any(
                 getattr(L, "is_linear", None) is False for L in layers)
             for L in layers if ok else ():
                 if L.is_linear:
