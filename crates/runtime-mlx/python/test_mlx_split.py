@@ -15,6 +15,7 @@ from mlx_split import (
     classify_key,
     inkling_cut_error,
     n_layers_from_config,
+    qwen4_cut_error,
     remap_layer_key,
     read_safetensors_header,
     save_safetensors,
@@ -190,6 +191,27 @@ class NestedTextConfigTests(unittest.TestCase):
             self.assertEqual(result["kv_layers"], [3])
             down_cfg = json.loads((out_dir / "layers-2-4" / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(down_cfg["text_config"]["num_hidden_layers"], 2)
+
+
+class Qwen4SplitTests(unittest.TestCase):
+    TYPES = ["linear_attention", "linear_attention", "linear_attention", "full_attention"] * 10
+    CONFIG = {"model_type": "qwen4_moe", "text_config": {
+        "num_hidden_layers": 40, "hc_count": 4, "ple_layer_ids": [2], "layer_types": TYPES}}
+
+    def test_ple_ids_stay_on_the_first_stage(self) -> None:
+        up = apply_shard_layers(self.CONFIG, 0, 19)["text_config"]
+        down = apply_shard_layers(self.CONFIG, 20, 39)["text_config"]
+        self.assertEqual(up["ple_layer_ids"], [2])
+        self.assertEqual(down["ple_layer_ids"], [])
+
+    def test_cut_checks(self) -> None:
+        self.assertIsNone(qwen4_cut_error(self.CONFIG, 20))
+        self.assertIsNone(qwen4_cut_error(self.CONFIG, 6))
+        self.assertIn("PLE layer 1", qwen4_cut_error(self.CONFIG, 1) or "")
+        # [39, 40) is attention only; [0, 3) is deltanet only.
+        self.assertIn("both an attention and a deltanet", qwen4_cut_error(self.CONFIG, 39) or "")
+        self.assertIn("both an attention and a deltanet", qwen4_cut_error(self.CONFIG, 3) or "")
+        self.assertIsNone(qwen4_cut_error({"text_config": {"num_hidden_layers": 40}}, 1))
 
 
 class InklingSplitTests(unittest.TestCase):

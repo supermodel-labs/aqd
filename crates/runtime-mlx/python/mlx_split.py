@@ -132,6 +132,35 @@ def inkling_cut_error(config: dict, cut: int) -> str | None:
     return None
 
 
+def qwen4_text_config(config: dict) -> dict | None:
+    """The text config of a hyper-connection Qwen (qwen4_exp; Qwen4 MoE loads into it), else None."""
+    for section in config_sections(config):
+        if isinstance(section.get("hc_count"), int) and section["hc_count"] > 1:
+            return section
+    return None
+
+
+def qwen4_cut_error(config: dict, cut: int) -> str | None:
+    """A cut both stages of a qwen4_exp split can run.
+
+    PLE layers read the token ids, which only the first stage has. Each stage's model takes its masks from its first
+    attention and first deltanet layer, so both kinds must be on each side.
+    """
+    text = qwen4_text_config(config)
+    if text is None:
+        return None
+    ple = [int(i) for i in text.get("ple_layer_ids") or []]  # counted from 1
+    if ple and cut < max(ple):
+        return f"split layer {cut} puts PLE layer {max(ple) - 1} on the second stage; cut at {max(ple)} or later"
+    types = text.get("layer_types")
+    if isinstance(types, list):
+        for lo, hi in ((0, cut), (cut, len(types))):
+            kinds = {"linear" if kind == "linear_attention" else "attention" for kind in types[lo:hi]}
+            if kinds != {"linear", "attention"}:
+                return f"split layer {cut}: layers [{lo}, {hi}) need both an attention and a deltanet layer"
+    return None
+
+
 def apply_shard_layers(config: dict, layer_start: int, layer_end: int) -> dict:
     """A shard's config: its layer count, and the per-layer lists cut to its layers (local indexes)."""
     shard_config = json.loads(json.dumps(config))
@@ -331,7 +360,7 @@ def split_model(model_dir: Path, out_dir: Path, cut: int | None) -> dict:
         cut = (n_layers + 1) // 2
     if cut < 1 or cut >= n_layers:
         raise SystemExit(f"split layer {cut} out of range for {n_layers} layers")
-    cut_error = inkling_cut_error(config, cut)
+    cut_error = inkling_cut_error(config, cut) or qwen4_cut_error(config, cut)
     if cut_error:
         raise SystemExit(cut_error)
 

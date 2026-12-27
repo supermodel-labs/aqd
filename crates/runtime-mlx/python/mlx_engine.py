@@ -3588,6 +3588,11 @@ def _is_q35(model) -> bool:
     return mod.endswith(("models.qwen3_5", "models.qwen3_5_moe")) or mod.startswith("mlx_lm.models.qwen3_5.")
 
 
+def _is_qwen4_exp(model) -> bool:
+    """Hyper-connection Qwen (qwen4_exp; Qwen4 MoE loads into it): hc_count residual streams instead of one."""
+    return type(model).__module__.startswith("mlx_lm.models.qwen4_exp")
+
+
 def _q35_parts(model):
     """(trunk returning post-norm hidden, logits fn, text args, class whose __call__ is lm_head(trunk(x)))."""
     lm = getattr(model, "language_model", None)
@@ -5919,6 +5924,10 @@ class MlxEngine:
         self._config: dict = {}
         self._inkling = False
         self._inkling_blocks = None
+        self._qwen4 = False
+        # A first stage's token ids by the embedded hidden they belong to (id(h) -> (h, ids)): PLE layers read them,
+        # and split rounds embed several jobs before running any layers.
+        self._qwen4_ids: dict[int, tuple] = {}
         self.layer_start = 0
         self.kv_bits: int | None = None
         self.sessions: dict[str, dict] = {}
@@ -6005,6 +6014,8 @@ class MlxEngine:
             _install_inkling_global_layers(self.layer_start if self.role == "downstream" else 0)
         _set_shard_load_strict(self.role != "upstream")
         self.model, self.tokenizer = load(str(model_dir), tokenizer_config=_shard_tokenizer_config(config, self.role))
+        self._qwen4 = _is_qwen4_exp(self.model)
+        self._qwen4_ids = {}
         _promote_nested_args(self.model)
         if _install_glm4_moe_lite_decode_compile(self.model):
             log_mlx("glm4_moe_lite decode sections compiled")
@@ -6061,6 +6072,9 @@ class MlxEngine:
                 self.n_layers = len(keep)
                 self.role = "upstream" if layer_start == 0 else "downstream"
                 self.layer_start = layer_start
+        if self._qwen4 and self.role != "full":
+            # The hyper-connection streams cross the split: hc_count hidden states per token.
+            self.hidden_dim = self._model_hidden * int(self._inner().hc)
         from mlx_lm.generate import BatchGenerator
         from mlx_lm.tokenizer_utils import TokenizerWrapper
 
@@ -6485,6 +6499,14 @@ class MlxEngine:
             embed = getattr(self._language(), "embed", None)
             if callable(embed):
                 return embed(tokens)
+        if self._qwen4 and self.role != "full":
+            # As Qwen4ExpModel.__call__: every hyper-connection stream starts as the embedding.
+            inner = self._inner()
+            h = mx.tile(inner.embed_tokens(tokens), (1, 1, inner.hc))
+            while len(self._qwen4_ids) >= 4 * MAX_SPLIT_JOBS:
+                self._qwen4_ids.pop(next(iter(self._qwen4_ids)))
+            self._qwen4_ids[id(h)] = (h, tokens)
+            return h
         inner = self._inner()
         if hasattr(inner, "embed_tokens"):
             return inner.embed_tokens(tokens)
@@ -6497,6 +6519,8 @@ class MlxEngine:
 
         if self._inkling and self.role != "full":
             return self._run_inkling_shard(h, cache)
+        if self._qwen4 and self.role != "full":
+            return self._run_qwen4_shard(h, cache)
         layers = self._inner().layers
         kinds = [getattr(layer, "is_linear", None) for layer in layers]
         if cache is not None and any(k is True for k in kinds) and any(k is False for k in kinds):
@@ -6676,6 +6700,25 @@ class MlxEngine:
         split = lambda x: [x[:, a : a + S] for a, S in zip(offs, sizes)]
         return split(h), (split(post) if post is not None else [None] * len(hs))
 
+    def _run_qwen4_shard(self, h, cache):
+        """This stage's layers of a hyper-connection model (qwen4_exp), as Qwen4ExpModel.__call__ runs them.
+
+        h is hc_count streams wide: the first stage tiled the embedding (_embed), the last merges the streams
+        (_logits_from_hidden). Each layer kind takes its mask from its first layer's cache, and PLE layers read the
+        token ids, so the splitter keeps them on the first stage (mlx_split.qwen4_cut_error)."""
+        layers = self._inner().layers
+        _, ids = self._qwen4_ids.pop(id(h), (None, None))
+        if ids is None and any(layer.ple is not None for layer in layers):
+            raise RuntimeError("qwen4 split: a PLE layer needs the token ids, which only the first stage has")
+        cache = cache if cache is not None else [None] * len(layers)
+        kinds = [layer.layer_type for layer in layers]
+        attn_cache = cache[kinds.index("full_attention")]
+        mask = _lm_sym("create_attention_mask")(h, cache=attn_cache[0] if attn_cache is not None else None)
+        conv_mask = _lm_sym("create_ssm_mask")(h, cache=cache[kinds.index("linear_attention")])
+        for layer, slot in zip(layers, cache, strict=True):
+            h = layer(h, mask=mask, conv_mask=conv_mask, cache=slot, ids=ids)
+        return h
+
     def _inkling_conv_mask(self, cache, n_tokens: int):
         if not cache:
             return None
@@ -6797,6 +6840,8 @@ class MlxEngine:
         if self._inkling and self.role == "downstream":
             return self._inkling_logits(h)
         inner = self._inner()
+        if self._qwen4 and self.role != "full":
+            h = inner.hyper_connection_mixer(h)  # merges the streams; the model has no final norm
         if hasattr(inner, "norm"):
             h = inner.norm(h)
         if hasattr(self.model, "lm_head") and self.model.lm_head is not None:
