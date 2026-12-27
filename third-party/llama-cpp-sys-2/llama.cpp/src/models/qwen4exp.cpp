@@ -618,10 +618,10 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     // Upstream layer shards have no final mixer. Hand the hc-wide residual to the next stage.
     if (hparams.n_embd_out() == (uint32_t) (hc * n_embd) && hc > 1) {
         const int64_t hc_dim = hc * n_embd;
-        ggml_tensor * exported = ggml_reshape_2d(ctx0, ggml_cont(ctx0, res_hc), hc_dim, n_tokens);
-        if (inp_out_ids && !crop_after_nextn(inp_out_ids)) {
-            exported = ggml_get_rows(ctx0, exported, inp_out_ids);
-        }
+        // res_hc already holds only the output rows (crop_before_nextn at the last layer, or crop_after_nextn
+        // above), which a stage export marks for every token. A batch with fewer outputs (the load warmup asks
+        // for none) has fewer rows than n_tokens, so reshape by what is there and do not crop again.
+        ggml_tensor * exported = ggml_reshape_2d(ctx0, ggml_cont(ctx0, res_hc), hc_dim, res_hc->ne[2]);
         cb(exported, "result_hc_residual", -1);
         res->t_embd = exported;
         ggml_build_forward_expand(gf, exported);
