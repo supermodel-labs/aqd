@@ -15,8 +15,9 @@ The Rust crates stay at `llama-cpp-sys-2@0.1.154` / `llama-cpp-2@0.1.154`. The C
 6. **`qwen4exp` residual handoff**: full-model `n_embd_out` stays `n_embd`. Physical upstream shards (no real `output` weight) set `n_embd_out` to `hc×n_embd`, skip `hc_head`, and export the wide residual. Downstream shards with `aqd.layer_global_start` set `n_embd_inp` to `hc×n_embd` and import that residual. The MTP graph sizes its hidden state as `hc×n_embd` on its own, so a full model can keep the mixed-stream width.
 7. **`llama-model-loader.cpp`**: mmap loads `pread` the file in 8 MiB chunks, then load tensors in file-offset order.
 8. **`common/chat.cpp` / `common/peg-parser.cpp`**: a failed PEG parse keeps nodes from the matched prefix, returns that salvage, and otherwise returns the raw text. It does not throw.
+9. **`llama-vocab.cpp`**: the `qwen4` pre-tokenizer (Qwen4 GGUFs) maps to `QWEN35` with `ignore_merges`, as in ggml-org master (this tree predates it).
 
-`./scripts/vendor-llama-cpp.sh` rsyncs crates.io 0.1.154 first and **drops** the `79c69f4` tree plus items 6–8. Do not run it to refresh this pin.
+`./scripts/vendor-llama-cpp.sh` rsyncs crates.io 0.1.154 first and **drops** the `79c69f4` tree plus items 6–9. Do not run it to refresh this pin.
 
 `llama-cpp-2@0.1.154` is vendored with the matching `openai` module and `ChatTemplateResult` helpers restored from 0.1.146. Native MTP is `llama_cpp_2::speculative::MtpSpeculative` behind the `common` feature.
 
