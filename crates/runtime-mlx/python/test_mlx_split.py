@@ -10,7 +10,7 @@ from pathlib import Path
 
 from mlx_split import (
     _remap_quant_paths,
-    apply_shard_layer_count,
+    apply_shard_layers,
     bank_block_count,
     classify_key,
     inkling_cut_error,
@@ -111,9 +111,19 @@ class NestedTextConfigTests(unittest.TestCase):
             },
         }
         self.assertEqual(n_layers_from_config(config), 64)
-        shard = apply_shard_layer_count(config, 32)
+        shard = apply_shard_layers(config, 32, 63)
         self.assertEqual(shard["text_config"]["num_hidden_layers"], 32)
+        self.assertEqual(len(shard["text_config"]["layer_types"]), 32)
         self.assertEqual(config["text_config"]["num_hidden_layers"], 64)
+
+    def test_layer_types_follow_the_shard(self) -> None:
+        # A cut off the 4-layer pattern: the second stage's types start at the cut, not at layer 0.
+        types = ["linear_attention", "linear_attention", "linear_attention", "full_attention"] * 3
+        config = {"text_config": {"num_hidden_layers": 12, "layer_types": types}}
+        down = apply_shard_layers(config, 6, 11)["text_config"]
+        self.assertEqual(down["layer_types"], types[6:])
+        self.assertEqual(down["layer_types"][1], "full_attention")
+
 
     def test_split_nested_text_config_package(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

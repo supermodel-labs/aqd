@@ -132,14 +132,19 @@ def inkling_cut_error(config: dict, cut: int) -> str | None:
     return None
 
 
-def apply_shard_layer_count(config: dict, shard_layers: int) -> dict:
+def apply_shard_layers(config: dict, layer_start: int, layer_end: int) -> dict:
+    """A shard's config: its layer count, and the per-layer lists cut to its layers (local indexes)."""
     shard_config = json.loads(json.dumps(config))
-    if isinstance(shard_config.get("num_hidden_layers"), int):
-        shard_config["num_hidden_layers"] = shard_layers
-    for key in NESTED_CONFIG_KEYS:
-        nested = shard_config.get(key)
-        if isinstance(nested, dict) and isinstance(nested.get("num_hidden_layers"), int):
-            nested["num_hidden_layers"] = shard_layers
+    n_layers = n_layers_from_config(config)
+    for section in config_sections(shard_config):
+        if isinstance(section.get("num_hidden_layers"), int):
+            section["num_hidden_layers"] = layer_end - layer_start + 1
+        types = section.get("layer_types")
+        if isinstance(types, list) and len(types) == n_layers:
+            section["layer_types"] = types[layer_start : layer_end + 1]
+        ple = section.get("ple_layer_ids")  # counted from 1
+        if isinstance(ple, list):
+            section["ple_layer_ids"] = [i - layer_start for i in ple if layer_start < i <= layer_end + 1]
     return shard_config
 
 
@@ -304,8 +309,7 @@ def write_shard(
     dest.mkdir(parents=True, exist_ok=True)
     remapped = {remap_layer_key(key, remap_offset): value for key, value in tensors.items()}
     save_safetensors(dest / "model.safetensors", remapped, metadata)
-    shard_layers = layer_end - layer_start + 1
-    shard_config = apply_shard_layer_count(config, shard_layers)
+    shard_config = apply_shard_layers(config, layer_start, layer_end)
     shard_config["aqd_engine"] = "mlx"
     shard_config["aqd_role"] = role
     shard_config["aqd_layer_start"] = layer_start
