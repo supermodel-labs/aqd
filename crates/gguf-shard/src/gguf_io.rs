@@ -239,6 +239,11 @@ impl GgufFile {
         }
     }
 
+    /// MTP blocks after the trunk (`*.nextn_predict_layers`, 0 when absent).
+    pub fn nextn_predict_layers(metadata: &[MetaKv]) -> u32 {
+        meta_u32(metadata, |key| key.ends_with(".nextn_predict_layers")).unwrap_or(0)
+    }
+
     /// Slice per-layer hparam arrays down to the layers a shard actually holds.
     ///
     /// llama.cpp checks these against `n_layer()` and indexes them by local layer,
@@ -247,12 +252,18 @@ impl GgufFile {
     /// `<arch>.*` arrays whose length equals the source `n_layer()` are touched,
     /// which leaves fixed-size ones like `*.rope.dimension_sections` alone.
     ///
+    /// Arrays can also cover the MTP blocks (length `n_layer() + nextn`, e.g. qwen4exp's
+    /// `attention.compress_ratios`): those keep the trunk slice plus the MTP entries
+    /// when the shard carries the MTP blocks (`shard_nextn`), so they match its block_count.
+    ///
     /// Returns the keys that were sliced.
     pub fn patch_per_layer_arrays(
         metadata: &mut [MetaKv],
         layer_start: u32,
         shard_n_layer: u32,
         source_n_layer: u32,
+        source_nextn: u32,
+        shard_nextn: u32,
     ) -> Vec<String> {
         let mut sliced = Vec::new();
         if shard_n_layer == 0 || shard_n_layer > source_n_layer {
@@ -269,7 +280,8 @@ impl GgufFile {
             let Some((elem_type, len, payload)) = array_parts(&entry.value_bytes) else {
                 continue;
             };
-            if len != u64::from(source_n_layer) {
+            let covers_nextn = source_nextn > 0 && len == u64::from(source_n_layer + source_nextn);
+            if len != u64::from(source_n_layer) && !covers_nextn {
                 continue;
             }
             let Some(width) = scalar_width(elem_type) else {
@@ -280,13 +292,21 @@ impl GgufFile {
             }
             let start = width * layer_start as usize;
             let end = start + width * shard_n_layer as usize;
-            if end > payload.len() {
+            if end > width * source_n_layer as usize {
                 continue;
             }
-            let mut value_bytes = Vec::with_capacity(12 + end - start);
+            let mut local = payload[start..end].to_vec();
+            let mut local_len = shard_n_layer;
+            if covers_nextn && shard_nextn > 0 {
+                let nextn = shard_nextn.min(source_nextn);
+                let tail = width * source_n_layer as usize;
+                local.extend_from_slice(&payload[tail..tail + width * nextn as usize]);
+                local_len += nextn;
+            }
+            let mut value_bytes = Vec::with_capacity(12 + local.len());
             value_bytes.extend_from_slice(&elem_type.to_le_bytes());
-            value_bytes.extend_from_slice(&u64::from(shard_n_layer).to_le_bytes());
-            value_bytes.extend_from_slice(&payload[start..end]);
+            value_bytes.extend_from_slice(&u64::from(local_len).to_le_bytes());
+            value_bytes.extend_from_slice(&local);
             entry.value_bytes = value_bytes;
             sliced.push(entry.key.clone());
         }
