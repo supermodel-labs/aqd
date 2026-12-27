@@ -363,17 +363,7 @@ impl StageRuntime {
             .filter(|m| m.enabled)
             .map(|m| m.n_max.unwrap_or(2).clamp(1, 8))
         {
-            let skip_qwen4exp = config
-                .model_path
-                .as_deref()
-                .and_then(|p| crate::gguf_metadata::architecture_from_gguf(Path::new(p)).ok())
-                .as_deref()
-                == Some("qwen4exp");
-            if skip_qwen4exp {
-                tracing::info!("skipping native MTP; qwen4exp has no MTP graph");
-            } else {
-                config.mtp_n_max = Some(n_max);
-            }
+            config.mtp_n_max = Some(n_max);
         }
         let skip_draft =
             config.mtp_n_max.is_some() && config.layer_start == 0 && config.layer_end == u32::MAX;

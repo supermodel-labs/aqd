@@ -4457,18 +4457,6 @@ fn load_mtp_config(target_gguf: &Path) -> Option<MtpConfig> {
     if let Some(n) = aqd_profile::mtp_n_max() {
         mtp.n_max = Some(n);
     }
-    // qwen4exp has no llama.cpp MTP graph (t_h_nextn is never set).
-    if aqd_runtime_llama::architecture_from_gguf(target_gguf)
-        .ok()
-        .as_deref()
-        == Some("qwen4exp")
-    {
-        info!(
-            target = %target_gguf.display(),
-            "skipping native MTP; qwen4exp has no MTP graph"
-        );
-        return None;
-    }
     info!(
         target = %target_gguf.display(),
         n_max = ?mtp.n_max,
