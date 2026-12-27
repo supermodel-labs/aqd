@@ -16,8 +16,9 @@ The Rust crates stay at `llama-cpp-sys-2@0.1.154` / `llama-cpp-2@0.1.154`. The C
 7. **`llama-model-loader.cpp`**: mmap loads `pread` the file in 8 MiB chunks, then load tensors in file-offset order.
 8. **`common/chat.cpp` / `common/peg-parser.cpp`**: a failed PEG parse keeps nodes from the matched prefix, returns that salvage, and otherwise returns the raw text. It does not throw.
 9. **`llama-vocab.cpp`**: the `qwen4` pre-tokenizer (Qwen4 GGUFs) maps to `QWEN35` with `ignore_merges`, as in ggml-org master (this tree predates it).
+10. **`qwen4exp` MTP** (from ggml-org master): `llama_hparams::n_embd_nextn()` (qwen4exp: `hc×n_embd`) sizes the h_nextn device buffer, the nextn output rows, the MTP context's state rows (`llama_batch_ext_select_n_embd_state`) and the draft-MTP row width (`llama_model_n_embd_nextn`); this tree sized them all `n_embd_out`, so the MTP head read 2048-wide rows into an 8192-wide input. `nextn.hnorm` is one RMSNorm over the whole hc-wide residual (SGLang `qwen4_exp_mtp`), not one per stream. The MTP graph also allocates the recurrent-state replay inputs it never reads, which `set_input_rep` writes.
 
-`./scripts/vendor-llama-cpp.sh` rsyncs crates.io 0.1.154 first and **drops** the `79c69f4` tree plus items 6–9. Do not run it to refresh this pin.
+`./scripts/vendor-llama-cpp.sh` rsyncs crates.io 0.1.154 first and **drops** the `79c69f4` tree plus items 6–10. Do not run it to refresh this pin.
 
 `llama-cpp-2@0.1.154` is vendored with the matching `openai` module and `ChatTemplateResult` helpers restored from 0.1.146. Native MTP is `llama_cpp_2::speculative::MtpSpeculative` behind the `common` feature.
 
