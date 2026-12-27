@@ -91,6 +91,8 @@ default = 1
 [mtp_depth.model_type]
 # Qwen3.6-35B-A3B: depth 2 beat depth 1 by 4% and depth 3 by 8% (same-process interleaved, greedy and temp 0.6).
 qwen3_5_moe = 2
+# Qwen4-35B-A3B (M5 Pro, greedy, 3 prompts): depth 2 ~99/82/101 tok/s vs depth 1 ~73/75/86, MTP off ~59-62.
+qwen4_moe = 2
 
 # Adaptive draft depth: "auto" = dense MTP heads adapt, MoE heads keep the fixed depth; "all" = MoE heads adapt too;
 # "0" = never; "1" = as "auto".

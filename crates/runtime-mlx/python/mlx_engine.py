@@ -2213,6 +2213,18 @@ def qwen_mtp_head(model):
     return MtpHead()
 
 
+def quantize_qwen4_mtp_head(head, group_size: int, bits: int) -> None:
+    """Quantize a qwen4_exp MTP head like mlx_lm.convert quantizes the trunk: every linear and embedding whose input
+    width the group size divides, except the MoE router (`mlp.gate`, kept bf16)."""
+    import mlx.nn as nn
+
+    def pred(path, m):
+        return (hasattr(m, "to_quantized") and not path.endswith("mlp.gate")
+                and m.weight.shape[-1] % group_size == 0)
+
+    nn.quantize(head, group_size=group_size, bits=bits, class_predicate=pred)
+
+
 def quantize_mtp_head(head, group_size: int, bits: int, router_bits: int = 8) -> None:
     """Quantize an MTP head like the MLX trunk: MoE router gates (gate, shared_expert_gate) at
     router_bits, everything else at bits. Used by the extractor and by load_mtp, so they agree."""
@@ -5224,17 +5236,221 @@ class MtpAdapter:
         allowed = (KVCache, ArraysCache) if self.rollback_arrays else (KVCache,)
         return all(type(c) in allowed for c in cache)
 
-    def rollback(self, cache, rejected: int = 1, verified: int = 2) -> None:
-        """Undo the last `rejected` of `verified` tokens just run through verify."""
+    def new_mcache(self):
+        """An empty cache for the MTP layer."""
         from mlx_lm.models.cache import KVCache
 
-        kept = verified - rejected
-        for c in cache:
-            if type(c) is KVCache:
-                c.trim(rejected)
-            else:
-                conv, state = c.rollback[kept - 1]
-                c[0], c[1] = conv, state
+        return KVCache()
+
+    def rollback(self, cache, rejected: int = 1, verified: int = 2) -> None:
+        """Undo the last `rejected` of `verified` tokens just run through verify."""
+        rollback_caches(cache, rejected, verified)
+
+
+def rollback_caches(caches, rejected: int, verified: int) -> None:
+    """Undo the last `rejected` of `verified` tokens a verify pass just ran: attention caches (KVCache, or a CacheList
+    of them) are trimmed; recurrent ArraysCaches restore the state recorded after token `kept` (qwen3_5:
+    `cache.rollback[j] = (conv, state)`; qwen4_exp: `cache.aqd_steps[slot][j]`, any of its slots)."""
+    from mlx_lm.models.cache import ArraysCache
+
+    kept = verified - rejected
+    for c in caches:
+        if not isinstance(c, ArraysCache):
+            c.trim(rejected)
+            continue
+        steps = getattr(c, "aqd_steps", None)
+        if steps:
+            for slot, values in steps.items():
+                c[slot] = values[kept - 1]
+        else:
+            conv, state = c.rollback[kept - 1]
+            c[0], c[1] = conv, state
+
+
+def _qwen4_record(cache, slot: int, steps: list) -> None:
+    """Keep the value a recurrent slot had after each of the first S-1 verified tokens (for rollback_caches)."""
+    d = getattr(cache, "aqd_steps", None)
+    if d is None:
+        d = cache.aqd_steps = {}
+    d[slot] = steps
+
+
+def _qwen4_verifying(x, cache) -> bool:
+    return (_SPEC_VERIFY[0] and 2 <= x.shape[1] <= _VERIFY_MAX_ROWS[0] and x.shape[0] == 1 and cache is not None
+            and cache.lengths is None)
+
+
+def _install_qwen4_verify() -> bool:
+    """MTP verify (S tokens) on qwen4_exp: the recurrent slots keep their value after each verified token, so a rejected
+    draft restores it instead of recomputing. Deltanet: projections for all S tokens in one matmul, the recurrence token
+    by token (each step the decode call, so accepted tokens match plain decode); its conv window, the PLE short conv
+    and the n-gram history are windows of what the layer concatenates anyway. Only active while _SPEC_VERIFY[0]."""
+    import mlx.core as mx
+    import mlx.nn as nn
+
+    try:
+        import mlx_lm.models.qwen4_exp.layers as L
+    except ImportError:
+        return False
+    if getattr(L, "_aqd_verify", False):
+        return True
+    gdn_orig, conv_orig, ngram_orig = L.GatedDeltaNet.__call__, L.PLELayer._short_conv, L.NGramEmbedding.__call__
+
+    def gdn(self, x, mask=None, cache=None):
+        if not _qwen4_verifying(x, cache) or cache[0] is None or cache[1] is None:
+            return gdn_orig(self, x, mask, cache)
+        B, S, _ = x.shape
+        mixed_qkv = self.in_proj_qkv(x)
+        z = self.in_proj_z(x).reshape(B, S, self.n_v, self.dv)
+        b, a = self.in_proj_b(x), self.in_proj_a(x)
+        if mask is not None:
+            mixed_qkv = mx.where(mask[..., None], mixed_qkv, 0)
+        conv_input = mx.concatenate([cache[0], mixed_qkv], axis=1)
+        n_keep = self.conv_kernel_size - 1
+        conv_steps = [mx.contiguous(conv_input[:, j : j + n_keep]) for j in range(1, S)]
+        cache[0] = mx.contiguous(conv_input[:, -n_keep:])
+        conv_out = nn.silu(self.conv1d(conv_input))
+        q, k, v = mx.split(conv_out, [self.key_dim, 2 * self.key_dim], axis=-1)
+        q = q.reshape(B, S, self.n_k, self.dk)
+        k = k.reshape(B, S, self.n_k, self.dk)
+        v = v.reshape(B, S, self.n_v, self.dv)
+        q, k = L.normalize_qk(q, k, inv_scale=self.dk**-0.5, eps=1e-6)
+        state, outs, states = cache[1], [], []
+        for j in range(S):
+            o, state = L.gated_delta_update(
+                q[:, j : j + 1], k[:, j : j + 1], v[:, j : j + 1], a=a[:, j : j + 1], b=b[:, j : j + 1],
+                A_log=self.A_log, dt_bias=self.dt_bias, state=state, mask=None, use_kernel=not self.training,
+            )
+            outs.append(o)
+            states.append(state)
+        cache[1] = state
+        cache.advance(S)
+        _qwen4_record(cache, 0, conv_steps)
+        _qwen4_record(cache, 1, states[:-1])
+        out = mx.concatenate(outs, axis=1)
+        return self.out_proj(self.norm(out, gate=z).reshape(B, S, -1))
+
+    def short_conv(self, x, cache):
+        # The window the original keeps (`_keep_last(full, n)`), after each verified token.
+        if _qwen4_verifying(x, cache) and cache[2] is not None:
+            n = self.short_conv_state_len
+            full = mx.concatenate([cache[2], x], axis=1)
+            _qwen4_record(cache, 2, [mx.contiguous(full[:, j : j + n]) for j in range(1, x.shape[1])])
+        return conv_orig(self, x, cache)
+
+    def ngram(self, ids, cache=None):
+        # Slot 3 holds the last n-1 tokens ^ eos (see NGramEmbedding.__call__), after each verified token.
+        if _qwen4_verifying(ids, cache) and cache[3] is not None:
+            n, eos = self.ngram_size, self.eos_token_id
+            history = mx.concatenate([cache[3] ^ eos, ids], axis=1)
+            _qwen4_record(cache, 3, [mx.contiguous(history[:, j : j + n - 1]) ^ eos for j in range(1, ids.shape[1])])
+        return ngram_orig(self, ids, cache)
+
+    L.GatedDeltaNet.__call__ = gdn
+    L.PLELayer._short_conv = short_conv
+    L.NGramEmbedding.__call__ = ngram
+    L._aqd_verify = True
+    return True
+
+
+def _qwen4_trunk(inner):
+    """qwen4_exp's text model up to (not including) the final mixer: the hc-wide residual [B, T, hc * hidden]."""
+    import mlx.core as mx
+    from mlx_lm.layers.attention import create_attention_mask
+    from mlx_lm.layers.recurrent import create_ssm_mask
+
+    def trunk(ids, cache=None, input_embeddings=None):
+        h = inner.embed_tokens(ids) if input_embeddings is None else input_embeddings
+        if cache is None:
+            cache = [None] * len(inner.layers)
+        attn_cache = cache[inner.first_attention]
+        mask = create_attention_mask(h, cache=attn_cache[0] if attn_cache is not None else None)
+        conv_mask = create_ssm_mask(h, cache=cache[inner.first_linear])
+        h = mx.tile(h, (1, 1, inner.hc))
+        for layer, c in zip(inner.layers, cache, strict=True):
+            h = layer(h, mask=mask, conv_mask=conv_mask, cache=c, ids=ids)
+        return h
+
+    return trunk
+
+
+def qwen4_mtp_head(model):
+    """Empty MTP head for qwen4_exp (Qwen4 MoE; SGLang qwen4_exp_mtp), depth 1, on the hc streams: per stream
+    fc_embedding(pre_fc_norm_embedding(embed(x_{t+1}))) + fc_hidden(stream of pre_fc_norm_hidden(h_t)) -> one
+    full-attention hyper-connection decoder layer -> (its own) hyper_connection_mixer -> shared lm_head. h_t is the
+    trunk's hc-wide residual before the final mixer; the layer's hc-wide output is the next draft step's h."""
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx_lm.models.qwen4_exp.layers as L
+    from mlx_lm.layers.attention import create_attention_mask
+
+    inner = model.model
+    args = model.args.text
+    d, hc = args.hidden_size, args.hc_count
+    layer_idx = args.layer_types.index("full_attention")
+    if layer_idx + 1 in args.ple_layer_ids:
+        raise ValueError("qwen4 MTP: the first attention layer is a PLE layer")
+
+    class MtpHead(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc_embedding = nn.Linear(d, d, bias=False)
+            self.fc_hidden = nn.Linear(d, d, bias=False)
+            self.pre_fc_norm_embedding = L.RMSNorm(d, eps=args.rms_norm_eps)
+            # one RMSNorm over the whole hc-wide residual (SGLang qwen4_exp_mtp: GemmaRMSNorm(hc_count * hidden_size))
+            self.pre_fc_norm_hidden = L.RMSNorm(hc * d, eps=args.rms_norm_eps)
+            self.layer = L.DecoderLayer(args, layer_idx=layer_idx)
+            self.hyper_connection_mixer = L.GatedResidual(args, use_combine=False)
+
+        def advance(self, h_prev, next_ids, cache):
+            B, T, _ = h_prev.shape
+            e = self.fc_embedding(self.pre_fc_norm_embedding(inner.embed_tokens(next_ids)))
+            hn = self.pre_fc_norm_hidden(h_prev).reshape(B, T, hc, d)
+            u = (self.fc_hidden(hn) + e[:, :, None, :]).reshape(B, T, hc * d)
+            mask = create_attention_mask(u, cache=cache[0] if cache is not None else None)
+            return self.layer(u, mask=mask, conv_mask=None, cache=cache, ids=None)
+
+        def __call__(self, h_prev, next_ids, cache):
+            u = self.advance(h_prev, next_ids, cache)
+            return _qwen4_lm(model)(self.hyper_connection_mixer(u[:, -1:, :]))[:, -1, :]
+
+    return MtpHead()
+
+
+def _qwen4_lm(model):
+    """lm_head over mixed (hidden-wide) states."""
+    if getattr(model.args.text, "tie_word_embeddings", False):
+        return model.model.embed_tokens.as_linear
+    return model.lm_head
+
+
+class Qwen4MtpAdapter(MtpAdapter):
+    """MtpAdapter on the hc streams: the trunk, verify and the draft chain pass the hc-wide residual; logits mix it first
+    (the trunk's mixer for the trunk, the head's own for drafts)."""
+
+    def __init__(self, model, head, depth: int):
+        self.model = model
+        inner = model.model
+        lm = _qwen4_lm(model)
+        super().__init__(head, _qwen4_trunk(inner), lambda h: lm(inner.hyper_connection_mixer(h)), type(model),
+                         rollback_arrays=True, depth=depth)
+        self.head_lm = lm
+
+    def draft(self, h_prev, next_ids, cache):
+        """(logits for the next token, the MTP layer's hc-wide residual at the last position: the next draft's h)."""
+        u = self.head.advance(h_prev, next_ids, cache)[:, -1:, :]
+        mixed = self.head.hyper_connection_mixer(u)
+        return (self.draft_lm or self.head_lm)(mixed)[:, -1, :], u
+
+    def supports(self, cache) -> bool:
+        from mlx_lm.models.cache import ArraysCache, CacheList
+
+        return all(type(c) in (CacheList, ArraysCache) for c in cache)
+
+    def new_mcache(self):
+        from mlx_lm.models.cache import CacheList, KVCache
+
+        return CacheList(KVCache(), KVCache())
 
 
 def load_mtp(model, model_dir: Path):
@@ -5282,6 +5498,18 @@ def load_mtp(model, model_dir: Path):
             if not moe and _setting("AQD_MTP_ROWS_KERNEL") not in ("0", "false", "no"):
                 _install_rows_qmm()
                 adapter.rows_kernel = bool(_rows_selftest().get("kernel_ok"))
+    elif kind == "qwen4_exp" and _is_qwen4_exp(model):
+        head = qwen4_mtp_head(model)
+        depth = int(_setting("AQD_MTP_DEPTH"))
+        adapter = Qwen4MtpAdapter(model, head, depth=max(1, min(depth, 3)))
+        if not _install_qwen4_verify():
+            return None
+        # MoE trunk: verify rows pay per expert read, so keep the fixed depth unless AQD_MTP_ADAPT=all.
+        adapter.adaptive = _MTP_ADAPT[0] and _setting("AQD_MTP_ADAPT").strip().lower() == "all"
+        adapter.moe = True
+        adapter.kmax = max(1, min(int(_setting("AQD_MTP_MAX_DEPTH")), 7))
+        if adapter.adaptive:
+            _VERIFY_MAX_ROWS[0] = max(_VERIFY_MAX_ROWS[0], adapter.kmax + 1)
     else:
         return None
     # Draft over token ids [0, K) only: lossless (the verifier samples), 0.9 ms less per draft on
@@ -5292,7 +5520,9 @@ def load_mtp(model, model_dir: Path):
     bits = int(meta.get("bits") or 16)
     if bits < 16:
         group = int(meta.get("group_size") or 64)
-        if meta.get("router_bits"):
+        if kind == "qwen4_exp":
+            quantize_qwen4_mtp_head(head, group, bits)
+        elif meta.get("router_bits"):
             quantize_mtp_head(head, group, bits, int(meta["router_bits"]))
         else:
             nn.quantize(head, group_size=group, bits=bits)
@@ -6137,7 +6367,7 @@ class MlxEngine:
                 and _setting("AQD_MTP") not in ("0", "false", "no")
                 and _setting("AQD_SPLIT_MTP") not in ("0", "false", "no")):
             try:
-                if _is_q35(self.model) and _q35() is not None:
+                if (_is_q35(self.model) and _q35() is not None) or self._qwen4:
                     if self.role == "downstream":
                         # the package keeps mtp.safetensors at its root, next to the layer-slice folders
                         mdir = model_dir if (model_dir / MTP_FILE).exists() else model_dir.parent
@@ -6152,7 +6382,7 @@ class MlxEngine:
                             log_mlx(f"split: MTP across the pipe, "
                                     f"{'adaptive depth 1..' + str(self._split_kmax) if self._split_auto else str(self._split_depth)} drafts per round")
                     else:
-                        self._split_rows = _install_gdn_verify()
+                        self._split_rows = _install_qwen4_verify() if self._qwen4 else _install_gdn_verify()
                         _VERIFY_MAX_ROWS[0] = 8  # stage 0 serves whatever depth stage 1 drafts (up to 7)
                         if self._split_rows:
                             log_mlx("split: multi-row decode requests (MTP verify) supported")
@@ -7274,7 +7504,7 @@ class MlxEngine:
                 start = len(tokens) - len(prompt_tokens)
                 self._mtp_prime = {"uid": uid, "mcache": self.mtp.new_cache(start), "pos": start, "carry": None}
             else:
-                self._mtp_prime = {"uid": uid, "mcache": KVCache(), "carry": None}
+                self._mtp_prime = {"uid": uid, "mcache": self.mtp.new_mcache(), "carry": None}
         else:
             self._mtp_prime = None
         prompt_total = len(tokens)
@@ -7536,7 +7766,7 @@ class MlxEngine:
             if primed is None or primed.next_pos > len(kv):
                 primed = self.mtp.new_cache(len(kv))
         elif primed is None:
-            primed = KVCache()
+            primed = self.mtp.new_mcache()
         self.spec = {
             "uid": uid,
             "cache": cache,
@@ -8074,6 +8304,8 @@ class MlxEngine:
         return {"seq_len": slot.seq_len}
 
     def _split_post_norm(self, h):
+        if self._qwen4:
+            return h  # no final norm: the MTP head reads the hc-wide residual, logits mix it (_logits_from_hidden_post)
         post = getattr(self, "_split_post", None)
         if post is not None and post[0] is h:
             return post[1]  # the fused decode loop already normalized it
@@ -8086,7 +8318,7 @@ class MlxEngine:
 
         hp = self._split_post_norm(h)
         if slot.mcache is None:
-            slot.mcache = KVCache()
+            slot.mcache = self._split_mtp.new_mcache()
         if slot.carry is None:
             h_prev, x = hp[:, :-1, :], chunk_ids[1:]
         else:
@@ -8300,7 +8532,7 @@ class MlxEngine:
         depth = self._split_pick_depth(slot, (time.perf_counter() - t_in) * 1e3, len(emitted) if payload is not None else 0)
         if adapter is not None and depth > 0:
             if slot.mcache is None:
-                slot.mcache = KVCache()
+                slot.mcache = adapter.new_mcache()
             h_in, x_in = slot.pend
             logits_d, un = adapter.draft(h_in, mx.array([x_in], dtype=mx.uint32), slot.mcache)
             dr = [mx.argmax(logits_d, axis=-1).astype(mx.uint32).reshape(1)]
@@ -8338,6 +8570,8 @@ class MlxEngine:
 
     def _logits_from_hidden_post(self, hp):
         """lm_head over post-norm hiddens (split_round normalizes once for both the head and the drafts)."""
+        if self._qwen4:
+            return _qwen4_lm(self.model)(self._inner().hyper_connection_mixer(hp))
         if hasattr(self.model, "lm_head") and self.model.lm_head is not None:
             return self.model.lm_head(hp)
         return self._inner().embed_tokens.as_linear(hp)
@@ -8463,12 +8697,7 @@ class MlxEngine:
             kept = verified - rejected
             if not 0 < kept < verified:
                 raise RuntimeError(f"decode_rows: cannot roll back {rejected} of {verified} rows")
-            for c in slot.caches:
-                if type(c) is KVCache:
-                    c.trim(rejected)
-                else:
-                    conv, state = c.rollback[kept - 1]
-                    c[0], c[1] = conv, state
+            rollback_caches(slot.caches, rejected, verified)
         elif pos > have:
             raise RuntimeError(f"decode_rows: position {pos} ahead of stage length {have}")
         rows = len(tokens)

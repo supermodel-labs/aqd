@@ -56,7 +56,7 @@ The MLX engine's Python tests run with the bundled Python:
 
 ```bash
 cd crates/runtime-mlx/python
-for t in test_mlx_engine_config test_mlx_split test_mlx_quant test_mlx_chat test_mlx_convert test_mlx_qwen4_split test_mlx_wide_split; do
+for t in test_mlx_engine_config test_mlx_split test_mlx_quant test_mlx_chat test_mlx_convert test_mlx_qwen4_split test_mlx_qwen4_mtp test_mlx_wide_split; do
   ../../../target/release/mlx-sidecar/bin/python3 -m unittest -q "$t"
 done
 ```
