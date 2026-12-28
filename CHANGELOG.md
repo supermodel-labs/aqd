@@ -8,6 +8,28 @@ Add a line under **[Unreleased]** in the same pull request as the change. When r
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-28
+
+### Added
+
+- Qwen4-35B-A3B (`qwen4_exp`) on MLX and GGUF, including layer splits. MLX needs the supermodel-labs mlx-lm fork, now pinned.
+- MTP for Qwen4: an MLX MTP head (depth 2 by default) and llama.cpp native MTP for GGUFs that carry the block.
+- MLX conversion of repos whose tokenizer lives in `tokenizer-compat/`.
+
+### Changed
+
+- f32 split handoffs travel as f32 instead of f16 (`AQD_SPLIT_WIRE=f16` keeps the old wire).
+- The MLX sidecar is reinstalled when its packages no longer match aqd's requirements.
+
+### Fixed
+
+- GLM-4.7-Flash on MLX ran without its MTP head, decode compile and fused prefill.
+- GLM-4.7-Flash MLX splits: the second shard got the wrong dense/MoE layer boundary, and the first prefill crashed on its attention mask.
+- Inkling-2 MLX splits differed from single node; they are now bit-identical.
+- Qwen3.8-27B MLX split decode crashed on the upstream stage.
+- Qwen3.x MLX splits at a layer off the 4-layer attention period are refused instead of failing at load.
+- GGUF MTP blocks were counted as KV layers and broke per-layer array slicing in splits.
+
 ## [0.4.0] - 2026-12-23
 
 Initial release.
