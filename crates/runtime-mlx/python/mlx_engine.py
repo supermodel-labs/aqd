@@ -5017,6 +5017,10 @@ def _install_qwen35_fusions(model) -> int:
 _ADD_NORM = [None]
 
 
+# Models whose forward builds its attention mask with return_array=True; a split stage builds the same one.
+_MASK_ARRAY_MODULES = ("mlx_lm.models.glm4_moe_lite",)
+
+
 def _add_norm_width_ok(d: int) -> bool:
     """aqd_add_rms_norm runs one threadgroup of d // 4 threads per row, and Metal caps a threadgroup at 1024 threads
     (Qwen3.8-27B's 5120 needs 1280): wider models take the unfused path."""
@@ -6703,10 +6707,14 @@ class MlxEngine:
             raise GenerationCancelled()
 
     def _attention_mask(self, h, cache):
+        """The mask the model's own forward builds: from its first layer's cache, as an array where the model asks
+        for one (GLM's MLA attention adds the mask to its scores, so the string "causal" fails there)."""
         try:
             create_attention_mask = _lm_sym("create_attention_mask")
 
-            return create_attention_mask(h, cache)
+            first = cache[0] if isinstance(cache, (list, tuple)) and cache else cache
+            as_array = type(self._inner()).__module__.startswith(_MASK_ARRAY_MODULES)
+            return create_attention_mask(h, first, return_array=as_array)
         except Exception:
             return None
 
