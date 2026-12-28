@@ -1846,6 +1846,12 @@ def _install_batch_kv_extend_dtype_fix() -> None:
     extend._aqd_dtype_fix = True
     cls.extend = extend
 
+def _is_glm(model) -> bool:
+    """GLM-4.7-Flash (glm4_moe_lite). mlx-lm's models are packages (glm4_moe_lite/model.py, layers.py) since #2082, so
+    compare the module prefix: the old `type(model).__module__ == G.__name__` test turned every GLM path off."""
+    return type(model).__module__.startswith("mlx_lm.models.glm4_moe_lite")
+
+
 def _install_glm4_moe_lite_decode_compile(model) -> bool:
     """mx.compile the fixed-shape decode sections of GLM-4.7-Flash (glm4_moe_lite):
     router (gate matmul + expert selection), MoE combine + shared expert, and the attention input side
@@ -1853,11 +1859,11 @@ def _install_glm4_moe_lite_decode_compile(model) -> bool:
     import mlx.core as mx
 
     try:
-        import mlx_lm.models.glm4_moe_lite as G
+        import mlx_lm.models.glm4_moe_lite.layers as G
         scaled_dot_product_attention = _lm_sym("scaled_dot_product_attention")
     except ImportError:
         return False
-    if type(model).__module__ != G.__name__ or getattr(G, "_aqd_decode_compiled", False):
+    if not _is_glm(model) or getattr(G, "_aqd_decode_compiled", False):
         return False
     orig_gate, orig_moe, orig_attn = G.MoEGate.__call__, G.Glm4MoeLiteMoE.__call__, G.Glm4MoeLiteAttention.__call__
     gate_fns: dict = {}
@@ -2024,10 +2030,10 @@ def _install_mla_fast_prefill(model) -> bool:
     import mlx.core as mx
 
     try:
-        import mlx_lm.models.glm4_moe_lite as G
+        import mlx_lm.models.glm4_moe_lite.layers as G
     except ImportError:
         return False
-    if type(model).__module__ != G.__name__ or getattr(G, "_aqd_fast_prefill", False):
+    if not _is_glm(model) or getattr(G, "_aqd_fast_prefill", False):
         return False
     inner = G.Glm4MoeLiteAttention.__call__
 
@@ -2106,7 +2112,7 @@ def glm_mtp_head(model):
     """Empty MTP head (GLM-4.x / DeepSeek-V3 style, depth 1) shaped for `model`:
     enorm(embed(x_{t+1})) ++ hnorm(h_t) -> eh_proj -> one decoder layer -> head_norm -> shared lm_head."""
     import mlx.nn as nn
-    import mlx_lm.models.glm4_moe_lite as G
+    import mlx_lm.models.glm4_moe_lite.layers as G
 
     args = model.args
     hidden, eps = args.hidden_size, args.rms_norm_eps
@@ -2143,7 +2149,7 @@ def _install_mla_small_l() -> bool:
     import mlx.core as mx
 
     try:
-        import mlx_lm.models.glm4_moe_lite as G
+        import mlx_lm.models.glm4_moe_lite.layers as G
         scaled_dot_product_attention = _lm_sym("scaled_dot_product_attention")
     except ImportError:
         return False
@@ -5466,14 +5472,13 @@ def load_mtp(model, model_dir: Path):
         return load_dspark(model, model_dir)
     weights, meta = mx.load(str(path), return_metadata=True)
     kind = meta.get("model_type") or "glm4_moe_lite"
-    module = type(model).__module__
-    if kind == "glm4_moe_lite" and module.endswith("glm4_moe_lite"):
-        import mlx_lm.models.glm4_moe_lite as G
+    if kind == "glm4_moe_lite" and _is_glm(model):
+        import mlx_lm.models.glm4_moe_lite as GM
 
         head = glm_mtp_head(model)
         # MoE: every extra verify token reads extra experts, so one draft is the default.
         depth = int(_setting("AQD_MTP_DEPTH"))
-        adapter = MtpAdapter(head, model.model, model.lm_head, G.Model, rollback_arrays=False, depth=max(1, min(depth, 3)))
+        adapter = MtpAdapter(head, model.model, model.lm_head, GM.Model, rollback_arrays=False, depth=max(1, min(depth, 3)))
         if not _install_mla_small_l():
             return None
     elif kind == "qwen3_5" and _is_q35(model):
