@@ -15,6 +15,7 @@ from mlx_split import (
     classify_key,
     inkling_cut_error,
     n_layers_from_config,
+    qwen35_cut_error,
     qwen4_cut_error,
     remap_layer_key,
     read_safetensors_header,
@@ -212,6 +213,27 @@ class Qwen4SplitTests(unittest.TestCase):
         self.assertIn("both an attention and a deltanet", qwen4_cut_error(self.CONFIG, 39) or "")
         self.assertIn("both an attention and a deltanet", qwen4_cut_error(self.CONFIG, 3) or "")
         self.assertIsNone(qwen4_cut_error({"text_config": {"num_hidden_layers": 40}}, 1))
+
+
+class Qwen35CutTests(unittest.TestCase):
+    def test_cut_must_follow_the_attention_period(self) -> None:
+        config = {"model_type": "qwen3_5_moe", "text_config": {"full_attention_interval": 4, "num_hidden_layers": 40}}
+        self.assertIsNone(qwen35_cut_error(config, 20))
+        self.assertIn("multiple of full_attention_interval", qwen35_cut_error(config, 6) or "")
+        self.assertIsNone(qwen35_cut_error({"model_type": "llama", "full_attention_interval": 4}, 6))
+
+
+class DenseLayerBoundaryTests(unittest.TestCase):
+    CONFIG = {"model_type": "glm4_moe_lite", "num_hidden_layers": 47, "first_k_dense_replace": 1, "moe_layer_freq": 1}
+
+    def test_boundary_follows_the_shard(self) -> None:
+        self.assertEqual(apply_shard_layers(self.CONFIG, 0, 23)["first_k_dense_replace"], 1)
+        # Local layer 0 of the second shard is global layer 24: MoE, not dense.
+        self.assertEqual(apply_shard_layers(self.CONFIG, 24, 46)["first_k_dense_replace"], 0)
+
+    def test_cut_off_the_moe_period_is_refused(self) -> None:
+        with self.assertRaises(SystemExit):
+            apply_shard_layers({**self.CONFIG, "moe_layer_freq": 2}, 3, 46)
 
 
 class InklingSplitTests(unittest.TestCase):
