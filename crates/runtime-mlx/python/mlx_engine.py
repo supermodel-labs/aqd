@@ -263,8 +263,8 @@ def mx_to_numpy_f32(arr) -> np.ndarray:
     return np.array(f32, copy=True)
 
 def split_wire_bf16() -> bool:
-    """Stage hiddens travel as raw bf16 (wire dtype 2) unless AQD_SPLIT_WIRE=f16 (the old lossy wire, for peers that
-    predate dtype 2). bf16 is the activations' own dtype, so the hop is exact: split output == single node."""
+    """Stage hiddens travel in their own dtype, raw bf16 (wire dtype 2) or f32 (dtype 0), unless AQD_SPLIT_WIRE=f16 (the
+    old lossy wire, for peers that predate them). Either way the hop is exact: split output == single node."""
     return _setting("AQD_SPLIT_WIRE").strip().lower() != "f16"
 
 
@@ -301,6 +301,9 @@ def encode_handoff(
 ) -> bytes:
     bf16 = isinstance(hiddens, np.ndarray) and hiddens.dtype == np.uint16
     flat = np.ascontiguousarray(hiddens).reshape(-1) if bf16 else np.asarray(hiddens, dtype=np.float32).reshape(-1)
+    # f32 activations (Inkling's residual bank accumulates in f32) travel as f32 (wire dtype 0), so the hop stays exact;
+    # f16 only for peers that predate the exact wire (AQD_SPLIT_WIRE=f16).
+    f32 = not bf16 and split_wire_bf16()
     body = bytearray()
     body += HANDOFF_MAGIC
     body += struct.pack("<I", HANDOFF_VERSION)
@@ -309,9 +312,14 @@ def encode_handoff(
     body += struct.pack("<I", hidden_dim)
     body += struct.pack("<I", chunk_start)
     body += struct.pack("<I", chunk_len)
-    body += struct.pack("<I", 2 if bf16 else 1)  # bf16 bits | f16
+    body += struct.pack("<I", 2 if bf16 else 0 if f32 else 1)  # bf16 bits | f32 | f16
     body += struct.pack("<I", int(flat.size))
-    body += flat.astype("<u2").tobytes() if bf16 else f32_to_f16_le(flat)
+    if bf16:
+        body += flat.astype("<u2").tobytes()
+    elif f32:
+        body += flat.astype("<f4").tobytes()
+    else:
+        body += f32_to_f16_le(flat)
     body += struct.pack("<I", 0)  # no llama KV
     tokens = prompt_tokens or []
     body += struct.pack("<I", len(tokens))
@@ -4052,6 +4060,44 @@ def _install_inkling_fast_paths(model) -> list[str]:
         IL.SparseMoeBlock._aqd_combine = True
         done.append("MoE combine kernel")
 
+    # Per model, not per class: the class is patched once per process, but every model loaded needs its own copies,
+    # or a later load (a model switch, or a test's second engine) silently falls back to the stock gate.
+    if mx.metal.is_available():
+        for L in tm_layers_for(model):
+            for name in ("q_message_gate", "k_message_gate", "v_message_gate", "mlp_message_gate"):
+                mg = getattr(L, name, None)
+                if mg is None or getattr(mg.forget_gate_proj, "bias", None) is not None:
+                    continue
+                # The f32 states promote the bf16 weights on every call; keep the promoted copies instead (exact).
+                mg._aqd_wf = mg.forget_gate_proj.weight.astype(mx.float32)
+                mg._aqd_wm = mg.message_gate_proj.weight.astype(mx.float32)
+                mg._aqd_wfm = mx.concatenate([mg._aqd_wf, mg._aqd_wm], 0)
+                mx.eval(mg._aqd_wf, mg._aqd_wm, mg._aqd_wfm)
+    # Stacked gate weights for the batched message gates (mix_messages below), likewise per model.
+    n_mgb = 0
+    for L in tm_layers_for(model):
+        gq, gk, gv, gm = (getattr(L, nm, None) for nm in ("q_message_gate", "k_message_gate", "v_message_gate", "mlp_message_gate"))
+        sets = []
+        if gq is not None and gk is not None and gv is not None:
+            sets.append(("_aqd_mgb3", (gq, gk, gv)))
+        if gm is not None:
+            sets.append(("_aqd_mgb1", (gm,)))
+        for attr, gs in sets:
+            if any(type(g.down_proj) is not IL.nn.Linear or g.down_proj.weight.dtype != mx.bfloat16
+                   or type(g.forget_gate_proj) is not IL.nn.Linear or type(g.message_gate_proj) is not IL.nn.Linear
+                   or "bias" in g.down_proj or "bias" in g.forget_gate_proj or "bias" in g.message_gate_proj for g in gs):
+                continue
+            wd = mx.concatenate([g.down_proj.weight for g in gs], 0) if len(gs) > 1 else gs[0].down_proj.weight
+            wf = mx.stack([g.forget_gate_proj.weight for g in gs])
+            wm = mx.stack([g.message_gate_proj.weight for g in gs])
+            mx.eval(wd, wf, wm)
+            R_ = gs[0].down_proj.weight.shape[0]
+            for i, g in enumerate(gs):  # the modules keep views of the stacked weights (no second copy)
+                g.down_proj.weight = wd[i * R_:(i + 1) * R_]
+                g.forget_gate_proj.weight = wf[i]
+                g.message_gate_proj.weight = wm[i]
+            object.__setattr__(L, attr, (wd, wf, wm, R_))
+            n_mgb += 1
     if not getattr(IL.MessageGate, "_aqd_fused", False) and mx.metal.is_available():
         comb_src = """
             // (1 - tanh(f)) * h + tanh(g) * m in f32, each step rounded as mlx's eager ops do (Tanh = precise::tanh)
@@ -4068,16 +4114,6 @@ def _install_inkling_fast_paths(model) -> list[str]:
                                             source=comb_src.replace("F_AT", "fm[row * 2 * D + d]").replace("G_AT", "fm[row * 2 * D + D + d]"))
         comb_split = mx.fast.metal_kernel(name="aqd_inkling_mg_comb", input_names=["fin", "gin", "h", "m"], output_names=["out"],
                                           source=comb_src.replace("F_AT", "fin[row * D + d]").replace("G_AT", "gin[row * D + d]"))
-        for L in tm_layers_for(model):
-            for name in ("q_message_gate", "k_message_gate", "v_message_gate", "mlp_message_gate"):
-                mg = getattr(L, name, None)
-                if mg is None or getattr(mg.forget_gate_proj, "bias", None) is not None:
-                    continue
-                # The f32 states promote the bf16 weights on every call; keep the promoted copies instead (exact).
-                mg._aqd_wf = mg.forget_gate_proj.weight.astype(mx.float32)
-                mg._aqd_wm = mg.message_gate_proj.weight.astype(mx.float32)
-                mg._aqd_wfm = mx.concatenate([mg._aqd_wf, mg._aqd_wm], 0)
-                mx.eval(mg._aqd_wf, mg._aqd_wm, mg._aqd_wfm)
         orig_mg = IL.MessageGate.__call__
         # concat(rms(h), rms(m)).astype(bf16) in one kernel: rms_single_row semantics per half (D/4 threads x 4
         # reads, float sum of squares, two simd_sum stages, precise rsqrt, eps 1e-6 as unweighted_rms_norm), the f32
@@ -4249,30 +4285,6 @@ def _install_inkling_fast_paths(model) -> list[str]:
         out[(size_t(g) * ROWS + r) * D + d] = (1.0f - metal::precise::tanh(f)) * hv + metal::precise::tanh(gg) * mv;
     }
 """)
-        n_mgb = 0
-        for L in tm_layers_for(model):
-            gq, gk, gv, gm = (getattr(L, nm, None) for nm in ("q_message_gate", "k_message_gate", "v_message_gate", "mlp_message_gate"))
-            sets = []
-            if gq is not None and gk is not None and gv is not None:
-                sets.append(("_aqd_mgb3", (gq, gk, gv)))
-            if gm is not None:
-                sets.append(("_aqd_mgb1", (gm,)))
-            for attr, gs in sets:
-                if any(type(g.down_proj) is not IL.nn.Linear or g.down_proj.weight.dtype != mx.bfloat16
-                       or type(g.forget_gate_proj) is not IL.nn.Linear or type(g.message_gate_proj) is not IL.nn.Linear
-                       or "bias" in g.down_proj or "bias" in g.forget_gate_proj or "bias" in g.message_gate_proj for g in gs):
-                    continue
-                wd = mx.concatenate([g.down_proj.weight for g in gs], 0) if len(gs) > 1 else gs[0].down_proj.weight
-                wf = mx.stack([g.forget_gate_proj.weight for g in gs])
-                wm = mx.stack([g.message_gate_proj.weight for g in gs])
-                mx.eval(wd, wf, wm)
-                R_ = gs[0].down_proj.weight.shape[0]
-                for i, g in enumerate(gs):  # the modules keep views of the stacked weights (no second copy)
-                    g.down_proj.weight = wd[i * R_:(i + 1) * R_]
-                    g.forget_gate_proj.weight = wf[i]
-                    g.message_gate_proj.weight = wm[i]
-                object.__setattr__(L, attr, (wd, wf, wm, R_))
-                n_mgb += 1
 
         def mg_batch(layer, attr, hs, messages, mi):
             """Gated messages for gates mi.. (G = len(hs)) of `layer`: (G, B, L, D) f32, or None (not applicable)."""
@@ -7010,7 +7022,9 @@ class MlxEngine:
 
         if self.role == "downstream":
             hidden, blocks = _unpack_bank(h, hidden_size)
-            weight = getattr(getattr(language, "embed_tokens", None), "weight", None)
+            # Back to the activation dtype. The final norm's weight carries it; the embedding's may be a quantized
+            # uint32 table.
+            weight = getattr(getattr(language, "norm", None), "weight", None)
             if weight is not None:
                 hidden = hidden.astype(weight.dtype)
             if start <= core_start and end >= core_end and loop:
@@ -7075,7 +7089,8 @@ class MlxEngine:
         blocks = self._inkling_blocks
         normed = unweighted_rms_norm(h.astype(mx.float32))
         mixed = language.final_input(blocks, normed)[..., 0, :]
-        mixed = language.norm(mixed)
+        # TextModel.__call__ casts the final norm back to the activation dtype (the norm weight's) before the head.
+        mixed = language.norm(mixed).astype(language.norm.weight.dtype)
         logits = self.model.lm_head(mixed)
         softcap = float(getattr(language.args, "final_logit_softcapping", 0) or 0)
         logits = logits.astype(mx.float32)
