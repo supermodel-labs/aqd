@@ -10,11 +10,13 @@ from pathlib import Path
 
 from mlx_split import (
     _remap_quant_paths,
-    apply_shard_layer_count,
+    apply_shard_layers,
     bank_block_count,
     classify_key,
     inkling_cut_error,
     n_layers_from_config,
+    qwen35_cut_error,
+    qwen4_cut_error,
     remap_layer_key,
     read_safetensors_header,
     save_safetensors,
@@ -111,9 +113,19 @@ class NestedTextConfigTests(unittest.TestCase):
             },
         }
         self.assertEqual(n_layers_from_config(config), 64)
-        shard = apply_shard_layer_count(config, 32)
+        shard = apply_shard_layers(config, 32, 63)
         self.assertEqual(shard["text_config"]["num_hidden_layers"], 32)
+        self.assertEqual(len(shard["text_config"]["layer_types"]), 32)
         self.assertEqual(config["text_config"]["num_hidden_layers"], 64)
+
+    def test_layer_types_follow_the_shard(self) -> None:
+        # A cut off the 4-layer pattern: the second stage's types start at the cut, not at layer 0.
+        types = ["linear_attention", "linear_attention", "linear_attention", "full_attention"] * 3
+        config = {"text_config": {"num_hidden_layers": 12, "layer_types": types}}
+        down = apply_shard_layers(config, 6, 11)["text_config"]
+        self.assertEqual(down["layer_types"], types[6:])
+        self.assertEqual(down["layer_types"][1], "full_attention")
+
 
     def test_split_nested_text_config_package(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -180,6 +192,48 @@ class NestedTextConfigTests(unittest.TestCase):
             self.assertEqual(result["kv_layers"], [3])
             down_cfg = json.loads((out_dir / "layers-2-4" / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(down_cfg["text_config"]["num_hidden_layers"], 2)
+
+
+class Qwen4SplitTests(unittest.TestCase):
+    TYPES = ["linear_attention", "linear_attention", "linear_attention", "full_attention"] * 10
+    CONFIG = {"model_type": "qwen4_moe", "text_config": {
+        "num_hidden_layers": 40, "hc_count": 4, "ple_layer_ids": [2], "layer_types": TYPES}}
+
+    def test_ple_ids_stay_on_the_first_stage(self) -> None:
+        up = apply_shard_layers(self.CONFIG, 0, 19)["text_config"]
+        down = apply_shard_layers(self.CONFIG, 20, 39)["text_config"]
+        self.assertEqual(up["ple_layer_ids"], [2])
+        self.assertEqual(down["ple_layer_ids"], [])
+
+    def test_cut_checks(self) -> None:
+        self.assertIsNone(qwen4_cut_error(self.CONFIG, 20))
+        self.assertIsNone(qwen4_cut_error(self.CONFIG, 6))
+        self.assertIn("PLE layer 1", qwen4_cut_error(self.CONFIG, 1) or "")
+        # [39, 40) is attention only; [0, 3) is deltanet only.
+        self.assertIn("both an attention and a deltanet", qwen4_cut_error(self.CONFIG, 39) or "")
+        self.assertIn("both an attention and a deltanet", qwen4_cut_error(self.CONFIG, 3) or "")
+        self.assertIsNone(qwen4_cut_error({"text_config": {"num_hidden_layers": 40}}, 1))
+
+
+class Qwen35CutTests(unittest.TestCase):
+    def test_cut_must_follow_the_attention_period(self) -> None:
+        config = {"model_type": "qwen3_5_moe", "text_config": {"full_attention_interval": 4, "num_hidden_layers": 40}}
+        self.assertIsNone(qwen35_cut_error(config, 20))
+        self.assertIn("multiple of full_attention_interval", qwen35_cut_error(config, 6) or "")
+        self.assertIsNone(qwen35_cut_error({"model_type": "llama", "full_attention_interval": 4}, 6))
+
+
+class DenseLayerBoundaryTests(unittest.TestCase):
+    CONFIG = {"model_type": "glm4_moe_lite", "num_hidden_layers": 47, "first_k_dense_replace": 1, "moe_layer_freq": 1}
+
+    def test_boundary_follows_the_shard(self) -> None:
+        self.assertEqual(apply_shard_layers(self.CONFIG, 0, 23)["first_k_dense_replace"], 1)
+        # Local layer 0 of the second shard is global layer 24: MoE, not dense.
+        self.assertEqual(apply_shard_layers(self.CONFIG, 24, 46)["first_k_dense_replace"], 0)
+
+    def test_cut_off_the_moe_period_is_refused(self) -> None:
+        with self.assertRaises(SystemExit):
+            apply_shard_layers({**self.CONFIG, "moe_layer_freq": 2}, 3, 46)
 
 
 class InklingSplitTests(unittest.TestCase):

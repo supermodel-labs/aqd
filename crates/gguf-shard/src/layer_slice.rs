@@ -159,6 +159,7 @@ pub fn split_layer_gguf(source: &Path, plan: &SplitPlan, out_dir: &Path) -> Resu
         let mut metadata = metadata.clone();
         // Read the source geometry before any patch overwrites it.
         let source_n_layer = GgufFile::n_layer(&metadata).unwrap_or(0);
+        let source_nextn = GgufFile::nextn_predict_layers(&metadata);
         let nextn_layers = count_nextn_layers(tensors);
         // trunk layers of this shard plus any MTP heads it carries (llama.cpp: n_layer = block_count - nextn)
         let block_count = plan_shard.layer_end.saturating_sub(plan_shard.layer_start) + 1 + nextn_layers;
@@ -167,6 +168,8 @@ pub fn split_layer_gguf(source: &Path, plan: &SplitPlan, out_dir: &Path) -> Resu
             plan_shard.layer_start,
             block_count.saturating_sub(nextn_layers),
             source_n_layer,
+            source_nextn,
+            nextn_layers,
         );
         GgufFile::patch_block_count(&mut metadata, block_count);
         GgufFile::patch_ple_layers(&mut metadata, plan_shard.layer_start, plan_shard.layer_end);
@@ -542,7 +545,7 @@ mod tests {
             arch_meta("gemma4"),
             i32_array("gemma4.attention.head_count_kv", &GEMMA_HEAD_COUNT_KV),
         ];
-        let sliced = GgufFile::patch_per_layer_arrays(&mut metadata, 0, 15, 30);
+        let sliced = GgufFile::patch_per_layer_arrays(&mut metadata, 0, 15, 30, 0, 0);
         assert_eq!(sliced, vec!["gemma4.attention.head_count_kv".to_string()]);
         assert_eq!(read_i32_array(&metadata[1]), &GEMMA_HEAD_COUNT_KV[..15]);
     }
@@ -555,7 +558,7 @@ mod tests {
             arch_meta("gemma4"),
             i32_array("gemma4.attention.head_count_kv", &GEMMA_HEAD_COUNT_KV),
         ];
-        GgufFile::patch_per_layer_arrays(&mut metadata, 15, 15, 30);
+        GgufFile::patch_per_layer_arrays(&mut metadata, 15, 15, 30, 0, 0);
         let got = read_i32_array(&metadata[1]);
         assert_eq!(got, &GEMMA_HEAD_COUNT_KV[15..]);
         assert_eq!(got, vec![8, 8, 2, 8, 8, 8, 8, 8, 2, 8, 8, 8, 8, 8, 2]);
@@ -569,7 +572,7 @@ mod tests {
             arch_meta("gemma4"),
             bool_array("gemma4.attention.sliding_window_pattern", &pattern),
         ];
-        GgufFile::patch_per_layer_arrays(&mut metadata, 15, 15, 30);
+        GgufFile::patch_per_layer_arrays(&mut metadata, 15, 15, 30, 0, 0);
         assert_eq!(GgufFile::scalar_array_len(&metadata[1]), Some(15));
         assert_eq!(
             &metadata[1].value_bytes[12..],
@@ -580,6 +583,30 @@ mod tests {
         );
     }
 
+    /// qwen4exp: `attention.compress_ratios` covers the MTP block too (block_count = n_layer + nextn).
+    #[test]
+    fn slices_per_layer_array_that_covers_the_mtp_block() {
+        // 8 trunk layers (attention every 4th: ratio 4) + 1 MTP block (ratio 7 to tell it apart).
+        let ratios = [0, 0, 0, 4, 0, 0, 0, 4, 7];
+        let upstream = || {
+            vec![
+                arch_meta("qwen4exp"),
+                i32_array("qwen4exp.attention.compress_ratios", &ratios),
+            ]
+        };
+        let mut up = upstream();
+        let sliced = GgufFile::patch_per_layer_arrays(&mut up, 0, 6, 8, 1, 0);
+        assert_eq!(
+            sliced,
+            vec!["qwen4exp.attention.compress_ratios".to_string()]
+        );
+        assert_eq!(read_i32_array(&up[1]), vec![0, 0, 0, 4, 0, 0]);
+        // The last stage carries the MTP block: its trunk slice, then the MTP entry.
+        let mut down = upstream();
+        GgufFile::patch_per_layer_arrays(&mut down, 6, 2, 8, 1, 1);
+        assert_eq!(read_i32_array(&down[1]), vec![0, 4, 7]);
+    }
+
     /// `rope.dimension_sections` is arch-prefixed but fixed at 4, not per-layer.
     #[test]
     fn leaves_non_per_layer_arch_arrays_alone() {
@@ -588,7 +615,7 @@ mod tests {
             i32_array("qwen35.rope.dimension_sections", &[16, 24, 24, 0]),
         ];
         let before = metadata[1].value_bytes.clone();
-        let sliced = GgufFile::patch_per_layer_arrays(&mut metadata, 16, 16, 32);
+        let sliced = GgufFile::patch_per_layer_arrays(&mut metadata, 16, 16, 32, 0, 0);
         assert!(sliced.is_empty());
         assert_eq!(metadata[1].value_bytes, before);
     }
@@ -601,7 +628,7 @@ mod tests {
             i32_array("tokenizer.ggml.token_type", &[1; 30]),
         ];
         let before = metadata[1].value_bytes.clone();
-        assert!(GgufFile::patch_per_layer_arrays(&mut metadata, 15, 15, 30).is_empty());
+        assert!(GgufFile::patch_per_layer_arrays(&mut metadata, 15, 15, 30, 0, 0).is_empty());
         assert_eq!(metadata[1].value_bytes, before);
     }
 

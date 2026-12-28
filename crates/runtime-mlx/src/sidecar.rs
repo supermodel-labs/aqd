@@ -16,6 +16,16 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const ENGINE_PY: &str = include_str!("../python/mlx_engine.py");
+/// Modules the engine imports from its own folder. Only Inkling uses them, so an engine without them breaks Inkling
+/// alone (float8 NVFP4 scales misload; splits cannot compute the handoff width).
+const ENGINE_MODULES: [(&str, &str); 2] = [
+    ("mlx_split.py", include_str!("../python/mlx_split.py")),
+    ("mlx_quant.py", include_str!("../python/mlx_quant.py")),
+];
+/// The packages this aqd's engine needs. `scripts/bundle-mlx-sidecar.sh` copies the file into the sidecar once its
+/// install succeeds, so the copy records what the sidecar holds.
+const RUNTIME_REQUIREMENTS: &str = include_str!("../python/requirements-runtime.txt");
+const SIDECAR_STAMP: &str = "requirements-runtime.txt";
 
 struct EngineIo {
     stdin: Mutex<ChildStdin>,
@@ -884,21 +894,116 @@ fn bundled_python() -> Option<PathBuf> {
     None
 }
 
-fn write_embedded_engine(dest: &Path) -> Result<PathBuf> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).ok();
+/// The sidecar folder holding `python` (`<root>/bin/python3`), when it is an aqd sidecar rather than a user's Python.
+/// Sidecars bundled before the stamp existed still carry the engine.
+fn sidecar_root(python: &Path) -> Option<PathBuf> {
+    let root = python.parent()?.parent()?;
+    let is_sidecar = root.join(SIDECAR_STAMP).is_file() || root.join("mlx_engine.py").is_file();
+    is_sidecar.then(|| root.to_path_buf())
+}
+
+/// A macOS app bundle ships its sidecar with the matching aqd, signed. It is never rewritten.
+fn inside_app_bundle(path: &Path) -> bool {
+    let parts: Vec<String> = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts
+        .windows(2)
+        .any(|pair| pair[0].ends_with(".app") && pair[1] == "Contents")
+}
+
+fn sidecar_is_current(root: &Path) -> bool {
+    std::fs::read_to_string(root.join(SIDECAR_STAMP)).is_ok_and(|stamp| stamp == RUNTIME_REQUIREMENTS)
+}
+
+/// Bring a sidecar installed from older requirements up to this aqd's, in place.
+///
+/// A sidecar outlives aqd rebuilds (dev `target/`, an install.sh upgrade), so its packages fall behind when a pin
+/// moves, e.g. Inkling's unreleased mlx-lm. pip reinstalls only what differs.
+fn refresh_stale_sidecar(python: &Path) -> Result<()> {
+    let Some(root) = sidecar_root(python) else {
+        return Ok(());
+    };
+    if inside_app_bundle(&root) || sidecar_is_current(&root) {
+        return Ok(());
     }
-    std::fs::write(dest, ENGINE_PY).with_context(|| {
-        format!("write embedded mlx_engine.py to {}", dest.display())
-    })?;
+    // One aqd updates at a time; the others wait here and then find it current.
+    let lock_path = root.join(".update.lock");
+    let lock = std::fs::File::create(&lock_path)
+        .with_context(|| format!("The MLX runtime at {} is out of date and not writable", root.display()))?;
+    lock.lock()
+        .with_context(|| format!("lock {}", lock_path.display()))?;
+    if sidecar_is_current(&root) {
+        return Ok(());
+    }
+
+    tracing::warn!(sidecar = %root.display(), "MLX runtime is out of date; updating its packages");
+    let pending = root.join(".requirements-runtime.txt.pending");
+    std::fs::write(&pending, RUNTIME_REQUIREMENTS)
+        .with_context(|| format!("write {}", pending.display()))?;
+    let pip = Command::new(python)
+        .args(["-m", "pip", "install", "--disable-pip-version-check", "--no-input", "-r"])
+        .arg(&pending)
+        .env("PYTHONNOUSERSITE", "1")
+        .env_remove("PYTHONPATH")
+        .env_remove("PYTHONHOME")
+        .stdin(Stdio::null())
+        .output();
+    let failure = match pip {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let lines: Vec<&str> = stderr.lines().collect();
+            Some(format!("{}\n{}", output.status, lines[lines.len().saturating_sub(20)..].join("\n")))
+        }
+        Err(err) => Some(format!("could not run pip: {err}")),
+    };
+    if let Some(reason) = failure {
+        let _ = std::fs::remove_file(&pending);
+        bail!(
+            "Updating the MLX runtime at {} failed. Delete that folder and rebundle it \
+             (scripts/bundle-mlx-sidecar.sh): {reason}",
+            root.display()
+        );
+    }
+    std::fs::rename(&pending, root.join(SIDECAR_STAMP))
+        .with_context(|| format!("record the MLX runtime update in {}", root.display()))?;
+    tracing::info!(sidecar = %root.display(), "MLX runtime updated");
+    Ok(())
+}
+
+/// Write `contents` unless `dest` already holds exactly that, so a read-only sidecar that matches works as is.
+fn sync_file(dest: &Path, contents: &str) -> std::io::Result<()> {
+    if std::fs::read(dest).is_ok_and(|current| current == contents.as_bytes()) {
+        return Ok(());
+    }
+    std::fs::write(dest, contents)
+}
+
+/// Write the embedded engine to `dest` and the modules it imports beside it.
+fn write_embedded_engine(dest: &Path) -> Result<PathBuf> {
+    let dir = dest
+        .parent()
+        .with_context(|| format!("{} has no folder", dest.display()))?;
+    std::fs::create_dir_all(dir).ok();
+    sync_file(dest, ENGINE_PY)
+        .with_context(|| format!("write embedded mlx_engine.py to {}", dest.display()))?;
+    for (name, contents) in ENGINE_MODULES {
+        let module = dir.join(name);
+        sync_file(&module, contents)
+            .with_context(|| format!("write embedded {name} to {}", module.display()))?;
+    }
     Ok(dest.to_path_buf())
 }
 
 /// The Python that runs the MLX engine (bundled beside aqd, or `AQD_MLX_PYTHON`); also used for machine probes.
+/// A stale aqd sidecar is updated first.
 pub fn mlx_python() -> Result<String> {
     if let Ok(explicit) = std::env::var("AQD_MLX_PYTHON") {
         let explicit = explicit.trim();
         if !explicit.is_empty() {
+            refresh_stale_sidecar(Path::new(explicit))?;
             if python_has_mlx(Path::new(explicit)) {
                 return Ok(explicit.to_string());
             }
@@ -907,6 +1012,7 @@ pub fn mlx_python() -> Result<String> {
     }
 
     if let Some(python) = bundled_python() {
+        refresh_stale_sidecar(&python)?;
         if python_has_mlx(&python) {
             return Ok(python.display().to_string());
         }
@@ -964,8 +1070,9 @@ fn mlx_reply_error(reply: &Value, fallback: &str) -> String {
     }
 }
 
+/// A folder of its own: the engine's modules sit beside it.
 fn temp_engine_path() -> PathBuf {
-    std::env::temp_dir().join("aqd-mlx-engine.py")
+    std::env::temp_dir().join("aqd-mlx-engine").join("mlx_engine.py")
 }
 
 fn live_engine_source() -> Option<PathBuf> {
@@ -985,7 +1092,73 @@ fn engine_dest() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
+
+    /// A sidecar whose `bin/python3` records its arguments and exits with `code`.
+    fn fake_sidecar(code: i32) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("mlx-sidecar");
+        std::fs::create_dir_all(root.join("bin")).expect("bin");
+        std::fs::write(root.join("mlx_engine.py"), "old engine").expect("engine");
+        let python = root.join("bin/python3");
+        let script = format!("#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/../pip-calls\"\nexit {code}\n");
+        std::fs::write(&python, script).expect("python");
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        (dir, python)
+    }
+
+    fn pip_calls(python: &Path) -> usize {
+        let log = python.parent().unwrap().parent().unwrap().join("pip-calls");
+        std::fs::read_to_string(log).map(|s| s.lines().count()).unwrap_or(0)
+    }
+
+    #[test]
+    fn stale_sidecar_is_updated_once_and_stamped() {
+        let (_dir, python) = fake_sidecar(0);
+        let root = sidecar_root(&python).expect("sidecar");
+        refresh_stale_sidecar(&python).expect("refresh");
+        assert_eq!(pip_calls(&python), 1);
+        assert!(sidecar_is_current(&root));
+        refresh_stale_sidecar(&python).expect("refresh again");
+        assert_eq!(pip_calls(&python), 1, "a current sidecar is left alone");
+    }
+
+    #[test]
+    fn failed_update_leaves_the_sidecar_stale() {
+        let (_dir, python) = fake_sidecar(1);
+        let root = sidecar_root(&python).expect("sidecar");
+        std::fs::write(root.join(SIDECAR_STAMP), "mlx-lm==0.1\n").expect("old stamp");
+        let err = refresh_stale_sidecar(&python).expect_err("pip failed");
+        assert!(err.to_string().contains("Updating the MLX runtime"), "{err}");
+        assert!(!sidecar_is_current(&root));
+        assert!(!root.join(".requirements-runtime.txt.pending").exists());
+    }
+
+    #[test]
+    fn user_python_and_app_bundles_are_never_updated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(sidecar_root(&dir.path().join("venv/bin/python3")).is_none());
+        assert!(inside_app_bundle(Path::new(
+            "/Applications/Aquaduck.app/Contents/Resources/worker-lib-native/mlx-sidecar"
+        )));
+        assert!(!inside_app_bundle(Path::new("/Users/me/dev/aqd/target/release/mlx-sidecar")));
+    }
+
+    #[test]
+    fn embedded_engine_brings_its_modules_and_skips_identical_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = dir.path().join("mlx_engine.py");
+        write_embedded_engine(&engine).expect("write");
+        for (name, contents) in ENGINE_MODULES {
+            assert_eq!(std::fs::read_to_string(dir.path().join(name)).expect(name), contents);
+        }
+        // Same content in a read-only folder (a translocated app bundle) still works.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        let again = write_embedded_engine(&engine);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        again.expect("identical files need no write");
+    }
 
     #[test]
     fn engine_exit_fails_the_waiting_generation() {
@@ -1021,6 +1194,11 @@ fn engine_script_path() -> Result<PathBuf> {
         let dest = engine_dest();
         if dest != manifest {
             let _ = std::fs::copy(&manifest, &dest);
+            if let (Some(src_dir), Some(dest_dir)) = (manifest.parent(), dest.parent()) {
+                for (name, _) in ENGINE_MODULES {
+                    let _ = std::fs::copy(src_dir.join(name), dest_dir.join(name));
+                }
+            }
         }
         return Ok(manifest);
     }

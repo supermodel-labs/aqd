@@ -32,7 +32,24 @@ MLX_SNAPSHOT_GLOBS = (
     "generation_config.json",
     "model-package.json",
     "README.md",
+    "tokenizer-compat/*",
 )
+
+# Repos whose root tokenizer needs remote code (Qwen4: tiktoken + a Python chat encoder) ship a standard
+# tokenizers + Jinja set under this folder. MLX and aqd load that one.
+COMPAT_TOKENIZER_DIR = "tokenizer-compat"
+
+
+def promote_compat_tokenizer(model_dir: Path) -> bool:
+    """With no root tokenizer.json, use the repo's tokenizer-compat/ files in its place (tokenizer_config.json too:
+    the root one names a remote-code class). True when promoted."""
+    compat = model_dir / COMPAT_TOKENIZER_DIR
+    if (model_dir / "tokenizer.json").is_file() or not (compat / "tokenizer.json").is_file():
+        return False
+    for source in compat.iterdir():
+        if source.is_file():
+            shutil.copy2(source, model_dir / source.name)
+    return True
 
 
 def read_config(model_dir: Path) -> dict:
@@ -165,6 +182,12 @@ def main() -> None:
         if raw_dir.exists():
             shutil.rmtree(raw_dir)
         snapshot(args.hf_path, raw_dir, args.revision)
+    if not (raw_dir / "tokenizer.json").is_file():
+        # An earlier download (before tokenizer-compat/ was fetched) or a compat-only repo.
+        snapshot_download(repo_id=args.hf_path, local_dir=str(raw_dir), revision=args.revision,
+                          allow_patterns=[f"{COMPAT_TOKENIZER_DIR}/*"])
+    if promote_compat_tokenizer(raw_dir):
+        print(f"tokenizer: using {COMPAT_TOKENIZER_DIR}/ (the root tokenizer needs remote code)", flush=True)
     config = read_config(raw_dir)
     if is_bitsandbytes(config):
         raise SystemExit(

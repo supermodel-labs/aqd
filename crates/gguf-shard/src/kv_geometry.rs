@@ -146,6 +146,12 @@ fn kv_geometry_from_parts(
     let full_attention_interval =
         meta_u32(metadata, |key| key.ends_with(".full_attention_interval")).filter(|n| *n > 1);
 
+    // MTP blocks come after the trunk (`blk.<n_layer>`). Some converters name their attention tensors like a trunk
+    // layer's (qwen4exp: `blk.40.attn_k.weight` beside `blk.40.nextn.*`), so skip whole blocks past the trunk.
+    let trunk_layers = meta_u32(metadata, |key| key.ends_with(".nextn_predict_layers"))
+        .filter(|n| *n > 0)
+        .and_then(|_| GgufFile::n_layer(metadata));
+
     let mut blk_layers = BTreeSet::new();
     let mut kv_layers = BTreeSet::new();
     for tensor in tensors {
@@ -155,6 +161,9 @@ fn kv_geometry_from_parts(
         let Some(local) = parse_blk_layer(&tensor.name) else {
             continue;
         };
+        if trunk_layers.is_some_and(|n| local >= n) {
+            continue;
+        }
         let global = local.saturating_add(layer_offset);
         blk_layers.insert(global);
         if is_full_attn_kv_tensor(&tensor.name) {
@@ -319,6 +328,25 @@ mod tests {
             tensor("blk.3.nextn.attn_k.weight"),
         ];
         let geom = kv_geometry_from_parts(&[], &tensors);
+        assert_eq!(geom.kv_layers, vec![3]);
+    }
+
+    #[test]
+    fn mtp_block_past_the_trunk_is_not_a_kv_layer() {
+        // qwen4exp GGUFs: the MTP block's attention tensors carry plain names next to its `nextn.*` ones.
+        let metadata = vec![
+            u32_meta("qwen4exp.block_count", 5),
+            u32_meta("qwen4exp.nextn_predict_layers", 1),
+        ];
+        let tensors = vec![
+            tensor("blk.0.ssm_in.weight"),
+            tensor("blk.1.ssm_in.weight"),
+            tensor("blk.2.ssm_in.weight"),
+            tensor("blk.3.attn_k.weight"),
+            tensor("blk.4.attn_k.weight"),
+            tensor("blk.4.nextn.eh_proj.weight"),
+        ];
+        let geom = kv_geometry_from_parts(&metadata, &tensors);
         assert_eq!(geom.kv_layers, vec![3]);
     }
 

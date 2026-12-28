@@ -132,14 +132,68 @@ def inkling_cut_error(config: dict, cut: int) -> str | None:
     return None
 
 
-def apply_shard_layer_count(config: dict, shard_layers: int) -> dict:
+def qwen35_cut_error(config: dict, cut: int) -> str | None:
+    """mlx-lm's qwen3_5 types each layer from its index ((i + 1) % full_attention_interval), not from layer_types, and a
+    shard numbers its layers from 0: a cut off that period builds the second stage with the wrong layer kinds."""
+    if not str(config.get("model_type", "")).startswith("qwen3_5"):
+        return None
+    for section in config_sections(config):
+        interval = section.get("full_attention_interval")
+        if isinstance(interval, int) and interval > 1 and cut % interval:
+            return f"split layer {cut} must be a multiple of full_attention_interval ({interval})"
+    return None
+
+
+def qwen4_text_config(config: dict) -> dict | None:
+    """The text config of a hyper-connection Qwen (qwen4_exp; Qwen4 MoE loads into it), else None."""
+    for section in config_sections(config):
+        if isinstance(section.get("hc_count"), int) and section["hc_count"] > 1:
+            return section
+    return None
+
+
+def qwen4_cut_error(config: dict, cut: int) -> str | None:
+    """A cut both stages of a qwen4_exp split can run.
+
+    PLE layers read the token ids, which only the first stage has. Each stage's model takes its masks from its first
+    attention and first deltanet layer, so both kinds must be on each side.
+    """
+    text = qwen4_text_config(config)
+    if text is None:
+        return None
+    ple = [int(i) for i in text.get("ple_layer_ids") or []]  # counted from 1
+    if ple and cut < max(ple):
+        return f"split layer {cut} puts PLE layer {max(ple) - 1} on the second stage; cut at {max(ple)} or later"
+    types = text.get("layer_types")
+    if isinstance(types, list):
+        for lo, hi in ((0, cut), (cut, len(types))):
+            kinds = {"linear" if kind == "linear_attention" else "attention" for kind in types[lo:hi]}
+            if kinds != {"linear", "attention"}:
+                return f"split layer {cut}: layers [{lo}, {hi}) need both an attention and a deltanet layer"
+    return None
+
+
+def apply_shard_layers(config: dict, layer_start: int, layer_end: int) -> dict:
+    """A shard's config: its layer count, and the per-layer lists cut to its layers (local indexes)."""
     shard_config = json.loads(json.dumps(config))
-    if isinstance(shard_config.get("num_hidden_layers"), int):
-        shard_config["num_hidden_layers"] = shard_layers
-    for key in NESTED_CONFIG_KEYS:
-        nested = shard_config.get(key)
-        if isinstance(nested, dict) and isinstance(nested.get("num_hidden_layers"), int):
-            nested["num_hidden_layers"] = shard_layers
+    n_layers = n_layers_from_config(config)
+    for section in config_sections(shard_config):
+        if isinstance(section.get("num_hidden_layers"), int):
+            section["num_hidden_layers"] = layer_end - layer_start + 1
+        types = section.get("layer_types")
+        if isinstance(types, list) and len(types) == n_layers:
+            section["layer_types"] = types[layer_start : layer_end + 1]
+        ple = section.get("ple_layer_ids")  # counted from 1
+        if isinstance(ple, list):
+            section["ple_layer_ids"] = [i - layer_start for i in ple if layer_start < i <= layer_end + 1]
+        # DeepSeek-style MoE (GLM-4.7-Flash): layers below first_k_dense_replace are dense, then every
+        # moe_layer_freq-th layer is MoE. A shard numbers its layers from 0, so shift the boundary with them.
+        dense = section.get("first_k_dense_replace")
+        if isinstance(dense, int):
+            freq = int(section.get("moe_layer_freq") or 1)
+            if freq != 1 and layer_start % freq:
+                raise SystemExit(f"split layer {layer_start} is not a multiple of moe_layer_freq {freq}")
+            section["first_k_dense_replace"] = max(0, dense - layer_start)
     return shard_config
 
 
@@ -304,8 +358,7 @@ def write_shard(
     dest.mkdir(parents=True, exist_ok=True)
     remapped = {remap_layer_key(key, remap_offset): value for key, value in tensors.items()}
     save_safetensors(dest / "model.safetensors", remapped, metadata)
-    shard_layers = layer_end - layer_start + 1
-    shard_config = apply_shard_layer_count(config, shard_layers)
+    shard_config = apply_shard_layers(config, layer_start, layer_end)
     shard_config["aqd_engine"] = "mlx"
     shard_config["aqd_role"] = role
     shard_config["aqd_layer_start"] = layer_start
@@ -327,7 +380,7 @@ def split_model(model_dir: Path, out_dir: Path, cut: int | None) -> dict:
         cut = (n_layers + 1) // 2
     if cut < 1 or cut >= n_layers:
         raise SystemExit(f"split layer {cut} out of range for {n_layers} layers")
-    cut_error = inkling_cut_error(config, cut)
+    cut_error = inkling_cut_error(config, cut) or qwen4_cut_error(config, cut) or qwen35_cut_error(config, cut)
     if cut_error:
         raise SystemExit(cut_error)
 

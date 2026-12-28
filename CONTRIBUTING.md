@@ -56,10 +56,12 @@ The MLX engine's Python tests run with the bundled Python:
 
 ```bash
 cd crates/runtime-mlx/python
-for t in test_mlx_engine_config test_mlx_split test_mlx_quant test_mlx_chat; do
+for t in test_mlx_engine_config test_mlx_split test_mlx_quant test_mlx_chat test_mlx_convert test_mlx_split_parity test_mlx_mtp_lossless; do
   ../../../target/release/mlx-sidecar/bin/python3 -m unittest -q "$t"
 done
 ```
+
+`test_mlx_split_parity` and `test_mlx_mtp_lossless` run every architecture the engine serves, from the tiny random packages in `tiny_models.py`: a split must decode exactly like the whole model, and drafting must not change the output. Supporting a new architecture means adding it to `tiny_models.ARCHS`.
 
 Changes to inference also need a real run. Serve a small model (see [docs/getting-started.md](docs/getting-started.md)) and send it a few requests; for split changes, run an `aqd lan` gateway with two `--split` workers on one machine.
 
