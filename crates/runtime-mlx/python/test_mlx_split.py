@@ -77,6 +77,8 @@ class Bf16SplitTests(unittest.TestCase):
                 },
                 {"format": "mlx"},
             )
+            # The MTP head beside the weights stays out of both slices.
+            save_safetensors(model_dir / "mtp.safetensors", {"fc.weight": {"dtype": "BF16", "shape": [1], "data": b"\x00\x3c"}})
             result = split_model(model_dir, out_dir, 2)
             up = out_dir / "layers-0-2" / "model.safetensors"
             down = out_dir / "layers-2-4" / "model.safetensors"
@@ -88,6 +90,8 @@ class Bf16SplitTests(unittest.TestCase):
             self.assertEqual(up_header["model.embed_tokens.weight"]["dtype"], "BF16")
             self.assertEqual(up_header["model.layers.0.mlp.down_proj.weight"]["dtype"], "U32")
             self.assertNotIn("lm_head.weight", up_header)
+            self.assertNotIn("fc.weight", up_header)
+            self.assertNotIn("fc.weight", down_header)
             self.assertIn("model.norm.weight", up_header)
             self.assertIn("model.norm.weight", down_header)
             self.assertEqual(down_header["model.layers.0.mlp.down_proj.weight"]["dtype"], "U32")

@@ -131,7 +131,7 @@ def build_qwen3_5(dest: Path, hidden: int = 256, moe: bool = False) -> None:
 
 
 def qwen3_5_head(model_dir: Path) -> None:
-    """As scripts/extract-qwen-mtp.py writes a qwen3_5 head: routers at 8 bits, the rest at 4."""
+    """As mlx_mtp writes a qwen3_5 head: routers at 8 bits, the rest at 4."""
     import mlx_engine as engine
 
     head = engine.qwen_mtp_head(_loaded(model_dir))
@@ -194,7 +194,7 @@ def build_glm(dest: Path) -> None:
 
 
 def glm_head(model_dir: Path) -> None:
-    """As scripts/extract-glm-mtp.py writes one (and load_mtp rebuilds it): every quantizable layer at 4 bits."""
+    """As mlx_mtp writes one (and load_mtp rebuilds it): every quantizable layer at 4 bits."""
     import mlx_engine as engine
 
     head = engine.glm_mtp_head(_loaded(model_dir))

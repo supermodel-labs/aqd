@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import aqd_test_settings  # noqa: F401  (the settings aqd passes at launch; before mlx_engine)
+import aqd_settings  # noqa: F401  (the settings aqd passes at launch; before mlx_engine)
 
 from tiny_models import ARCHS, HAVE_MLX, Arch
 

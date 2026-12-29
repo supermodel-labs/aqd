@@ -176,10 +176,17 @@ fn physical_split_matches_single_node() {
         mtp_n_max: None,
     })
     .unwrap();
+    // Greedy on both sides: the default sampler draws at temperature 0.8 from a fresh random seed, so two runs of
+    // the same model disagree and the comparison would say nothing about the split.
+    let greedy = aqd_proto::SamplingParams {
+        temperature: 0.0,
+        seed: Some(42),
+        ..Default::default()
+    };
     let single_pieces = single
         .engine()
         .unwrap()
-        .generate_pieces(&messages, max_tokens)
+        .generate_pieces_sampled(&messages, max_tokens, &greedy)
         .unwrap()
         .content_pieces();
 
@@ -223,6 +230,7 @@ fn physical_split_matches_single_node() {
         &messages,
         max_tokens,
         64,
+        &greedy,
     )
     .unwrap();
 

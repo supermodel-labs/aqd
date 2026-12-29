@@ -451,6 +451,7 @@ pub fn run_physical_split(
     messages: &[ChatMessage],
     max_tokens: u32,
     chunk_size: u32,
+    sampling: &SamplingParams,
 ) -> Result<Vec<String>> {
     let prompt_tokens = tokenize_chat(upstream_model, messages, &ReasoningOptions::default())?;
     let total = prompt_tokens.len() as u32;
@@ -463,11 +464,7 @@ pub fn run_physical_split(
         upstream_layer_start,
         upstream_layer_end,
     )?;
-    let sampling = SamplingParams {
-        seed: Some(42),
-        ..SamplingParams::default()
-    };
-    let mut downstream = DownstreamGraph::open(downstream_model, downstream_ctx_params, &sampling)?;
+    let mut downstream = DownstreamGraph::open(downstream_model, downstream_ctx_params, sampling)?;
 
     let mut offset = 0u32;
     while offset < total {

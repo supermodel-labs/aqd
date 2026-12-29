@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-import aqd_test_settings  # noqa: F401  (the settings aqd passes at launch; before mlx_engine)
+import aqd_settings  # noqa: F401  (the settings aqd passes at launch; before mlx_engine)
 from mlx_engine import (
     _config_positive_int,
     _hidden_dim_from_args,
