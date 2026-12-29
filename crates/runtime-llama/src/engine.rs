@@ -352,13 +352,23 @@ impl LlamaEngine {
         messages: &[ChatMessage],
         max_tokens: u32,
     ) -> Result<crate::CollectedGeneration> {
+        self.generate_pieces_sampled(messages, max_tokens, &SamplingParams::default())
+    }
+
+    /// `generate_pieces` with explicit sampling (e.g. greedy, for comparisons that must be deterministic).
+    pub fn generate_pieces_sampled(
+        &self,
+        messages: &[ChatMessage],
+        max_tokens: u32,
+        sampling: &SamplingParams,
+    ) -> Result<crate::CollectedGeneration> {
         let mut collected = Vec::new();
         let stats = self.generate_pieces_with_options(
             messages,
             max_tokens,
             &ReasoningOptions::default(),
             &ToolCallParams::default(),
-            &SamplingParams::default(),
+            sampling,
             None,
             None,
             4,
