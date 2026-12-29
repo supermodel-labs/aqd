@@ -26,6 +26,8 @@ TOKENIZER_FILES = (
 
 
 NESTED_CONFIG_KEYS = ("text_config", "llm_config", "language_config", "decoder_config")
+# mlx_engine.MTP_FILE (this script runs without the engine).
+MTP_FILE = "mtp.safetensors"
 
 
 def load_config(model_dir: Path) -> dict:
@@ -198,7 +200,8 @@ def apply_shard_layers(config: dict, layer_start: int, layer_end: int) -> dict:
 
 
 def list_safetensors(model_dir: Path) -> list[Path]:
-    files = sorted(model_dir.glob("*.safetensors"))
+    """The model's weight files. The MTP head (mtp.safetensors) stays at the package root for the engine, not in a slice."""
+    files = sorted(p for p in model_dir.glob("*.safetensors") if p.name != MTP_FILE)
     if not files:
         raise SystemExit(f"no .safetensors files in {model_dir}")
     return files

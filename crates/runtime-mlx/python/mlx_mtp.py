@@ -55,6 +55,7 @@ def write_head(mlx_dir: Path, sources: list[Path], bits: int = 4, group_size: in
     from mlx.utils import tree_flatten
     from mlx_lm import load
 
+    import aqd_settings  # noqa: F401  (mlx_engine reads aqd's settings at import; run from mlx_convert, aqd isn't there)
     import mlx_engine as engine
 
     model, _ = load(str(mlx_dir), lazy=True)

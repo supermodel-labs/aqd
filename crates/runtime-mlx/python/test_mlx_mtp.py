@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import aqd_test_settings  # noqa: F401  (the settings aqd passes at launch; before mlx_engine)
+import aqd_settings  # noqa: F401  (the settings aqd passes at launch; before mlx_engine)
 
 from tiny_models import HAVE_MLX, build_llama, build_qwen3_5
 
@@ -81,6 +81,21 @@ class WriteHead(unittest.TestCase):
 
     def test_moe(self) -> None:
         self.roundtrip(moe=True)
+
+    def test_runs_without_aqd(self) -> None:
+        """mlx_convert runs outside aqd, so write_head must not need the AQD_* settings aqd passes the engine."""
+        import os
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            build_llama(Path(tmp) / "llama")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("AQD_")}
+            code = f"from pathlib import Path; from mlx_mtp import write_head; print(write_head(Path({tmp!r}) / 'llama', []))"
+            run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True,
+                                 cwd=Path(__file__).parent)
+            self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+            self.assertEqual(run.stdout.strip().splitlines()[-1], "None")
 
     def test_no_head(self) -> None:
         from mlx_mtp import write_head
