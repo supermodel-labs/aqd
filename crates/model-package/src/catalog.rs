@@ -1,10 +1,9 @@
-//! Load and validate multiple `model-package.json` files into a catalog.
+//! A catalog of validated `model-package.json` packages, keyed by model id.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use tracing::warn;
 
 use crate::digest::{inventory_looks_mlx, package_contains_digest};
 use crate::weight_attestation::weight_samples_are_valid;
@@ -160,51 +159,6 @@ pub fn load_manifest_paths(
     Ok(catalog)
 }
 
-/// Load every `*.json` file in a directory (non-recursive). Later files win on the same engine.
-pub fn load_manifest_dir(dir: impl AsRef<Path>) -> Result<ModelCatalog> {
-    let dir = dir.as_ref();
-    if !dir.is_dir() {
-        bail!("manifest directory does not exist: {}", dir.display());
-    }
-    let mut catalog = ModelCatalog::default();
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .with_context(|| format!("read manifest dir {}", dir.display()))?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
-        .collect();
-    entries.sort();
-    for path in entries {
-        let manifest = ModelPackageManifest::from_file(&path)
-            .with_context(|| format!("load manifest {}", path.display()))?;
-        validate_manifest(&manifest)
-            .with_context(|| format!("invalid manifest {}", path.display()))?;
-        let engine = package_engine(&manifest);
-        if catalog
-            .packages(&manifest.model_id)
-            .iter()
-            .any(|existing| package_engine(existing) == engine)
-        {
-            warn!(
-                model_id = %manifest.model_id,
-                engine,
-                path = %path.display(),
-                "manifest directory: duplicate model_id+engine; keeping later file"
-            );
-        }
-        catalog.insert_package(manifest);
-    }
-    Ok(catalog)
-}
-
-/// Merge `extra` into `base`. Same `model_id`+engine in `extra` overwrites `base`.
-pub fn merge_catalogs(mut base: ModelCatalog, extra: ModelCatalog) -> ModelCatalog {
-    for manifest in extra.by_id.into_values().flatten() {
-        base.insert_package(manifest);
-    }
-    base
-}
-
 /// Structural checks for planner-ready manifests.
 pub fn validate_manifest(manifest: &ModelPackageManifest) -> Result<()> {
     if manifest.model_id.trim().is_empty() {
@@ -297,7 +251,6 @@ pub fn validate_manifest(manifest: &ModelPackageManifest) -> Result<()> {
 mod tests {
     use super::*;
     use aqd_proto::WeightSample;
-    use tempfile::TempDir;
 
     fn sample_at(offset: u64) -> WeightSample {
         WeightSample {
@@ -398,20 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_manifest_directory() {
-        let dir = TempDir::new().unwrap();
-        let a = dir.path().join("a.json");
-        let json = include_str!("../../../tests/fixtures/model-package/qwen2.5-0.5b-instruct.json")
-            .replace("qwen2.5-0.5b-instruct-q4_k_m", "model-a");
-        std::fs::write(&a, json).unwrap();
-        let catalog = load_manifest_dir(dir.path()).unwrap();
-        assert_eq!(catalog.len(), 1);
-        assert!(catalog.contains_key("model-a"));
-    }
-
-    #[test]
-    fn loads_gguf_and_mlx_packages_for_same_model_id() {
-        let dir = TempDir::new().unwrap();
+    fn holds_gguf_and_mlx_packages_for_same_model_id() {
         let samples: Vec<WeightSample> = (0..WEIGHT_SAMPLE_COUNT)
             .map(|i| sample_at(i as u64 * 1000))
             .collect();
@@ -439,9 +379,12 @@ mod tests {
         mlx["package_format"] = serde_json::json!("mlx-package-v1");
         mlx["shards"][0]["path"] = serde_json::json!("layers-0-2/model.safetensors");
         mlx["shards"][0]["sha256"] = serde_json::json!("b".repeat(64));
-        std::fs::write(dir.path().join("demo.json"), gguf.to_string()).unwrap();
-        std::fs::write(dir.path().join("demo-mlx.json"), mlx.to_string()).unwrap();
-        let catalog = load_manifest_dir(dir.path()).unwrap();
+        let mut catalog = ModelCatalog::default();
+        for package in [gguf, mlx] {
+            let manifest: ModelPackageManifest = serde_json::from_value(package).unwrap();
+            validate_manifest(&manifest).unwrap();
+            catalog.insert_package(manifest);
+        }
         assert_eq!(catalog.len(), 1);
         assert_eq!(catalog.package_count(), 2);
         assert!(!catalog.primary("meta/demo").unwrap().is_mlx());

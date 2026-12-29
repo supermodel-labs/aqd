@@ -17,6 +17,7 @@ Add a line under **[Unreleased]** in the same pull request as the change. When r
 ### Removed
 
 - `scripts/extract-glm-mtp.py` and `scripts/extract-qwen-mtp.py`, replaced by `mlx_mtp.py`.
+- `aqd_model_package::load_manifest_dir` and `merge_catalogs`, which nothing calls any more (hosted hubs read their catalog from a Hugging Face collection).
 
 ## [0.4.1] - 2026-12-28
 

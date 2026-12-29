@@ -2089,7 +2089,7 @@ def _install_mla_fast_prefill(model) -> bool:
     return True
 
 MTP_FILE = "mtp.safetensors"
-# aqd-mtp-v2 (written by scripts/extract-*-mtp.py): keys in the published layout, `mtp.` + the head's names with its
+# aqd-mtp-v2 (written by mlx_mtp.py): keys in the published layout, `mtp.` + the head's names with its
 # one layer as `mtp.layers.0.*`, readable by other MLX engines (mlx-serve, oMLX). aqd-mtp-v1 files used the head
 # module's own names (`fc.*`, `layer.*`, ...); both load.
 MTP_FORMAT = "aqd-mtp-v2"

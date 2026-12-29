@@ -24,8 +24,8 @@ pub use canonical_id::{
     HF_BASE_MODEL_CRAWL_MAX_DEPTH,
 };
 pub use catalog::{
-    load_manifest_dir, load_manifest_paths, matching_package, merge_catalogs, package_engine,
-    primary_package, validate_manifest, ModelCatalog,
+    load_manifest_paths, matching_package, package_engine, primary_package, validate_manifest,
+    ModelCatalog,
 };
 pub use context_planning::{max_n_ctx_for_budget, max_n_ctx_for_budget_with_dtype, MIN_N_CTX};
 pub use digest::{
