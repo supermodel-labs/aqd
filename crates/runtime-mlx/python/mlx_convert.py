@@ -4,6 +4,8 @@
 Do not ingest bitsandbytes (bnb-4bit) repos — those are CUDA-only. Quantization
 is applied here with mlx_lm.convert (group-wise MLX 4-bit, same family Exo uses).
 If the ingest repo is already an MLX package, snapshot it without converting.
+A checkpoint's MTP head, which mlx_lm.convert drops, is written beside the
+weights as mtp.safetensors (mlx_mtp).
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import json
 import shutil
 from pathlib import Path
 
+from mlx_mtp import write_head
 from mlx_quant import preserves_source_quant
 
 from huggingface_hub import snapshot_download
@@ -207,10 +210,12 @@ def main() -> None:
         tag = "nvfp4"
     elif args.q_bits <= 0:
         shutil.copytree(raw_dir, mlx_dir)
+        write_head(mlx_dir, [raw_dir], bits=16)
         tag = "bf16"
     else:
         convert_to_mlx(raw_dir, mlx_dir, args.q_bits, quantize=True)
         restore_tokenizer_artifacts(raw_dir, mlx_dir)
+        write_head(mlx_dir, [raw_dir], bits=args.q_bits)
         tag = f"{args.q_bits}bit"
 
     shutil.rmtree(raw_dir, ignore_errors=True)

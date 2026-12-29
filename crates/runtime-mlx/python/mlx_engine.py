@@ -5477,7 +5477,7 @@ class Qwen4MtpAdapter(MtpAdapter):
 
 def load_mtp(model, model_dir: Path):
     """MtpAdapter from `<model_dir>/mtp.safetensors`, or None. The file's metadata names the
-    architecture (scripts/extract-glm-mtp.py, scripts/extract-qwen-mtp.py)."""
+    architecture (mlx_mtp writes it at conversion)."""
     import mlx.core as mx
     import mlx.nn as nn
 
