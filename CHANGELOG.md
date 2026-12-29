@@ -8,6 +8,16 @@ Add a line under **[Unreleased]** in the same pull request as the change. When r
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-29
+
+### Changed
+
+- `mlx_convert.py` writes the checkpoint's MTP head into the MLX package (`mtp.safetensors`) for GLM-4.x, the Qwen3.5 family and Qwen4, which `mlx_lm.convert` drops. `mlx_mtp.py` adds one to a package converted earlier.
+
+### Removed
+
+- `scripts/extract-glm-mtp.py` and `scripts/extract-qwen-mtp.py`, replaced by `mlx_mtp.py`.
+
 ## [0.4.1] - 2026-12-28
 
 ### Added

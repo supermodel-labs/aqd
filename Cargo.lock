@@ -131,7 +131,7 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
 name = "aqd"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "aqd-coordinator",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-control-wire"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "aqd-proto",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-coordinator"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "aqd-control-wire",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-crypto"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "aqd-proto",
  "base64",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-gguf-shard"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "aqd-model-package",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-hardware"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-model-package"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "aqd-proto",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-profile"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "aqd-crypto",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-proto"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "chrono",
  "serde",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-runtime-llama"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "aqd-crypto",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-runtime-mlx"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "aqd-model-package",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-stage-wire"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "aqd-proto",
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "aqd-worker"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "aqd-control-wire",
