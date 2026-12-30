@@ -357,6 +357,8 @@ private:
     // populated only when cparams.embeddings_nextn is enabled and the model graph
     // sets llm_graph_result::t_h_nextn
     buffer_view<float> embd_nextn = {nullptr, 0};
+    // false when the graph of the last decode set no t_h_nextn, so embd_nextn holds no rows of it
+    bool embd_nextn_filled = false;
 
     // host buffers for output layer input embeddings, per layer
     // populated when cparams.output_layer_inp[il] is true

@@ -159,7 +159,7 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
             cb(cur, "attn_out", il);
         }
-        if (il == n_layer - 1 && inp_out_ids) {
+        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
@@ -215,6 +215,12 @@ llama_model_llama::graph<embed>::graph(const llm_graph_params & params) : llm_gr
     cur = build_norm(cur,
             model.output_norm, NULL,
             LLM_NORM_RMS, -1);
+
+    // a split stage reads each token's boundary row as h_nextn
+    res->t_h_nextn = cur;
+    if (crop_after_nextn(inp_out_ids)) {
+        cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+    }
 
     cb(cur, "result_norm", -1);
     res->t_embd = cur;

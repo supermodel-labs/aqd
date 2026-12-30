@@ -8,6 +8,11 @@ Add a line under **[Unreleased]** in the same pull request as the change. When r
 
 ## [Unreleased]
 
+### Fixed
+
+- GGUF splits of Llama, Qwen3 (dense) and Inkling-2-Mini answer correctly. Their upstream stage sent stale data downstream: the batched split stage reads each token's boundary row as the graph's nextn hidden state, which those graphs never set. They set it now, and the batched stage checks at startup that the model's graph produces it, falling back to one context per job when it doesn't.
+- A split stage reads the GGUF tensor index past tensor types the reader doesn't know (Inkling-2-Mini's MXFP4 experts failed every split job with "Unknown GGUF tensor type: 40").
+
 ## [0.4.2] - 2026-12-29
 
 ### Changed

@@ -1216,6 +1216,9 @@ float * llama_context::get_embeddings_nextn_ith(int32_t i) {
         if (embd_nextn.data == nullptr) {
             throw std::runtime_error("no nextn embeddings");
         }
+        if (!embd_nextn_filled) {
+            throw std::runtime_error("the model graph produced no nextn hidden state");
+        }
 
         const uint32_t n_embd = model.hparams.n_embd_nextn();
 
@@ -2001,6 +2004,7 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
     auto * t_logits  = res->get_logits();
     auto * t_embd    = res->get_embd_pooled() ? res->get_embd_pooled() : res->get_embd();
     auto * t_h_nextn = cparams.embeddings_nextn ? res->get_h_nextn() : nullptr;
+    embd_nextn_filled = t_h_nextn != nullptr;
 
     // extract logits
     if (logits.data && t_logits) {
@@ -2173,6 +2177,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 __func__, batch_inp.n_embd, batch_inp.n_embd_inp);
         return -1;
     }
+
+    embd_nextn_filled = false;
 
     const bool has_embd_row = !batch_inp.tokens.empty() && batch_inp.tokens[0].embd_row >= 0;
     if (has_embd_row && !supports_embd_row()) {
@@ -2425,6 +2431,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         auto * t_logits  = res->get_logits();
         auto * t_embd    = cparams.embeddings       ? res->get_embd()     : nullptr;
         auto * t_h_nextn = cparams.embeddings_nextn ? res->get_h_nextn()  : nullptr;
+        embd_nextn_filled = embd_nextn_filled || t_h_nextn != nullptr;
 
         if (t_embd && res->get_embd_pooled()) {
             t_embd = res->get_embd_pooled();
