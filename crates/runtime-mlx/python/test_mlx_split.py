@@ -13,6 +13,7 @@ from mlx_split import (
     apply_shard_layers,
     bank_block_count,
     classify_key,
+    gemma4_cut_error,
     inkling_cut_error,
     n_layers_from_config,
     qwen35_cut_error,
@@ -225,6 +226,19 @@ class Qwen35CutTests(unittest.TestCase):
         self.assertIsNone(qwen35_cut_error(config, 20))
         self.assertIn("multiple of full_attention_interval", qwen35_cut_error(config, 6) or "")
         self.assertIsNone(qwen35_cut_error({"model_type": "llama", "full_attention_interval": 4}, 6))
+
+
+class Gemma4CutTests(unittest.TestCase):
+    def test_only_models_without_ple_or_kv_sharing_split(self) -> None:
+        big = {"model_type": "gemma4", "text_config": {"hidden_size_per_layer_input": 0, "num_kv_shared_layers": 0}}
+        self.assertIsNone(gemma4_cut_error(big, 15))
+        ple = {"model_type": "gemma4", "text_config": {"hidden_size_per_layer_input": 256, "num_kv_shared_layers": 0}}
+        self.assertIn("per-layer inputs", gemma4_cut_error(ple, 15) or "")
+        shared = {"model_type": "gemma4", "text_config": {"hidden_size_per_layer_input": 0, "num_kv_shared_layers": 20}}
+        self.assertIn("KV-shared", gemma4_cut_error(shared, 15) or "")
+        # Missing fields take mlx-lm's defaults (the small models'), as the engine loads them.
+        self.assertIsNotNone(gemma4_cut_error({"model_type": "gemma4", "text_config": {}}, 15))
+        self.assertIsNone(gemma4_cut_error({"model_type": "llama"}, 15))
 
 
 class DenseLayerBoundaryTests(unittest.TestCase):

@@ -175,6 +175,20 @@ def qwen4_cut_error(config: dict, cut: int) -> str | None:
     return None
 
 
+def gemma4_cut_error(config: dict, cut: int) -> str | None:
+    """Gemma 4 splits only without per-layer inputs (every layer reads every token id, which only the first stage
+    has) and without KV-shared layers (they read earlier layers' caches): Gemma-4-26B-A4B, not E2B/E4B.
+    Missing fields take mlx-lm's gemma4_text defaults, which have both."""
+    if not str(config.get("model_type", "")).startswith("gemma4"):
+        return None
+    text = config.get("text_config") if isinstance(config.get("text_config"), dict) else config
+    if text.get("hidden_size_per_layer_input", 256):
+        return f"split layer {cut}: Gemma 4 per-layer inputs need the token ids on every stage; this model can't be split"
+    if text.get("num_kv_shared_layers", 20):
+        return f"split layer {cut}: Gemma 4 KV-shared layers read earlier layers' caches; this model can't be split"
+    return None
+
+
 def apply_shard_layers(config: dict, layer_start: int, layer_end: int) -> dict:
     """A shard's config: its layer count, and the per-layer lists cut to its layers (local indexes)."""
     shard_config = json.loads(json.dumps(config))
@@ -383,7 +397,8 @@ def split_model(model_dir: Path, out_dir: Path, cut: int | None) -> dict:
         cut = (n_layers + 1) // 2
     if cut < 1 or cut >= n_layers:
         raise SystemExit(f"split layer {cut} out of range for {n_layers} layers")
-    cut_error = inkling_cut_error(config, cut) or qwen4_cut_error(config, cut) or qwen35_cut_error(config, cut)
+    cut_error = (inkling_cut_error(config, cut) or qwen4_cut_error(config, cut) or qwen35_cut_error(config, cut)
+                 or gemma4_cut_error(config, cut))
     if cut_error:
         raise SystemExit(cut_error)
 

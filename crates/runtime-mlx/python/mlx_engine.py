@@ -1788,6 +1788,8 @@ def _transformer_trunk(model):
 
     Qwen3.5's top-level Model exposes ``.layers`` as a property but keeps
     ``args`` as a wrapper without ``hidden_size``. Prefer the nested trunk.
+    Gemma 4 nests it one level deeper: Model.model (no ``.layers``) holds
+    ``language_model``, the module with ``embed_tokens`` and the layers.
     """
     current = model
     seen: set[int] = set()
@@ -1804,7 +1806,10 @@ def _transformer_trunk(model):
             if (
                 candidate is not None
                 and candidate is not current
-                and getattr(candidate, "layers", None) is not None
+                and (
+                    getattr(candidate, "layers", None) is not None
+                    or getattr(candidate, "language_model", None) is not None
+                )
             ):
                 nxt = candidate
         if nxt is not None:
@@ -3612,6 +3617,35 @@ def _jit_sigmoid_precise() -> bool:
 def _is_q35(model) -> bool:
     mod = type(model).__module__
     return mod.endswith(("models.qwen3_5", "models.qwen3_5_moe")) or mod.startswith("mlx_lm.models.qwen3_5.")
+
+
+def _is_gemma4(model) -> bool:
+    """Gemma 4 (gemma4 / gemma4_text): embeddings scaled by sqrt(hidden), sliding and full attention layers with their
+    own masks, layers that return (h, kvs, offset) so later layers can share KV, and softcapped logits."""
+    return type(_transformer_trunk(model)).__module__.startswith("mlx_lm.models.gemma4_text")
+
+
+def _final_logit_softcap(model, config: dict):
+    """The model's final logit softcap as a function of the logits (its own compiled one, so a split stage's logits
+    match the whole model's bit for bit), or None when the model has none."""
+    cap = None
+    for section in (config, config.get("text_config")):
+        if isinstance(section, dict) and section.get("final_logit_softcapping"):
+            cap = float(section["final_logit_softcapping"])
+    if not cap:
+        return None
+    import sys
+
+    fn = None
+    for module in (type(model).__module__, type(_transformer_trunk(model)).__module__):
+        fn = getattr(sys.modules.get(module), "logit_softcap", None)
+        if fn is not None:
+            break
+    if fn is None:
+        import mlx.core as mx
+
+        return lambda x: mx.tanh(x / cap) * cap
+    return lambda x: fn(cap, x)
 
 
 def _is_qwen4_exp(model) -> bool:
@@ -6182,6 +6216,8 @@ class MlxEngine:
         self._inkling = False
         self._inkling_blocks = None
         self._qwen4 = False
+        self._gemma4 = False
+        self._softcap = None
         # A first stage's token ids by the embedded hidden they belong to (id(h) -> (h, ids)): PLE layers read them,
         # and split rounds embed several jobs before running any layers.
         self._qwen4_ids: dict[int, tuple] = {}
@@ -6273,6 +6309,15 @@ class MlxEngine:
         self.model, self.tokenizer = load(str(model_dir), tokenizer_config=_shard_tokenizer_config(config, self.role))
         self._qwen4 = _is_qwen4_exp(self.model)
         self._qwen4_ids = {}
+        self._gemma4 = _is_gemma4(self.model)
+        # Inkling's head applies its own softcap (_inkling_logits).
+        self._softcap = None if self._inkling else _final_logit_softcap(self.model, config)
+        if self._gemma4 and self.role != "full":
+            text = _transformer_trunk(self.model).config
+            if text.hidden_size_per_layer_input or text.num_kv_shared_layers:
+                # Per-layer inputs read every token id on every layer, and KV-shared layers read earlier layers'
+                # caches: neither crosses a stage boundary (mlx_split.gemma4_cut_error refuses such splits).
+                raise RuntimeError("gemma4 split: per-layer inputs and KV-shared layers can't be split across stages")
         _promote_nested_args(self.model)
         if _install_glm4_moe_lite_decode_compile(self.model):
             log_mlx("glm4_moe_lite decode sections compiled")
@@ -6769,6 +6814,9 @@ class MlxEngine:
             self._qwen4_ids[id(h)] = (h, tokens)
             return h
         inner = self._inner()
+        if self._gemma4 and self.role != "full":
+            # As Gemma4TextModel.__call__: the embedding times sqrt(hidden_size).
+            return inner.embed_tokens(tokens) * inner.embed_scale
         if hasattr(inner, "embed_tokens"):
             return inner.embed_tokens(tokens)
         if hasattr(inner, "tok_embeddings"):
@@ -6782,6 +6830,8 @@ class MlxEngine:
             return self._run_inkling_shard(h, cache)
         if self._qwen4 and self.role != "full":
             return self._run_qwen4_shard(h, cache)
+        if self._gemma4 and self.role != "full":
+            return self._run_gemma4_shard(h, cache)
         layers = self._inner().layers
         kinds = [getattr(layer, "is_linear", None) for layer in layers]
         if cache is not None and any(k is True for k in kinds) and any(k is False for k in kinds):
@@ -6981,6 +7031,23 @@ class MlxEngine:
             h = layer(h, mask=mask, conv_mask=conv_mask, cache=slot, ids=ids)
         return h
 
+    def _run_gemma4_shard(self, h, cache):
+        """This stage's layers of a Gemma 4 model, as Gemma4TextModel.__call__ runs them: a mask per layer kind
+        (sliding window or full) from the stage's own caches, and each layer's (kvs, offset) passed on to the layer
+        that shares it (always itself here: the load refuses KV-shared layers on a split). The stage's layer_types are
+        cut to its layers by the splitter, so each layer keeps its kind and shapes. Returns the pre-norm hidden."""
+        inner = self._inner()
+        layers = inner.layers
+        cache = list(cache) if cache is not None else []
+        cache = cache + [None] * (len(layers) - len(cache))
+        masks = inner._make_masks(h, cache)
+        intermediates = [(None, None)] * len(layers)
+        for idx, (layer, slot, mask, prev_idx) in enumerate(zip(layers, cache, masks, inner.previous_kvs)):
+            kvs, offset = intermediates[prev_idx]
+            h, kvs, offset = layer(h, mask, slot, per_layer_input=None, shared_kv=kvs, offset=offset)
+            intermediates[idx] = (kvs, offset)
+        return h
+
     def _inkling_conv_mask(self, cache, n_tokens: int):
         if not cache:
             return None
@@ -7110,11 +7177,15 @@ class MlxEngine:
         if hasattr(inner, "norm"):
             h = inner.norm(h)
         if hasattr(self.model, "lm_head") and self.model.lm_head is not None:
-            return self.model.lm_head(h)
+            return self._capped(self.model.lm_head(h))
         embed = getattr(inner, "embed_tokens", None)
         if embed is not None and hasattr(embed, "as_linear"):
-            return embed.as_linear(h)
+            return self._capped(embed.as_linear(h))
         raise RuntimeError("model has no lm_head")
+
+    def _capped(self, logits):
+        """Gemma's final logit softcap, which Model.__call__ applies after the head; other models' logits as they are."""
+        return self._softcap(logits) if self._softcap is not None else logits
 
     def _make_prompt_cache(self, kv_bits: int | None):
         bits = kv_bits if kv_bits is not None else self.kv_bits
@@ -8601,8 +8672,8 @@ class MlxEngine:
         if self._qwen4:
             return _qwen4_lm(self.model)(self._inner().hyper_connection_mixer(hp))
         if hasattr(self.model, "lm_head") and self.model.lm_head is not None:
-            return self.model.lm_head(hp)
-        return self._inner().embed_tokens.as_linear(hp)
+            return self._capped(self.model.lm_head(hp))
+        return self._capped(self._inner().embed_tokens.as_linear(hp))
 
     def probe_costs(self, shapes: list[list[int]], context: int = 512, reps: int = 5) -> list[dict]:
         """Forward cost (ms) of `rows` tokens for each of `seqs` sequences in one call, after a `context`-token
