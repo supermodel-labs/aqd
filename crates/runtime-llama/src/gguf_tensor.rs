@@ -14,11 +14,13 @@ const GGUF_VERSION: u32 = 3;
 /// Default when GGUF metadata omits `*.attention.layer_norm_rms_epsilon`.
 const DEFAULT_NORM_RMS_EPS: f32 = 1e-6;
 
+/// A tensor's entry in the GGUF index. Its type stays a raw id: the index is read past every tensor, including quant
+/// types newer than this reader (Inkling's MXFP4 experts), and only the norm tensors are ever decoded.
 struct TensorInfo {
     name: String,
     tensor_type: u32,
     offset: u64,
-    data_size: u64,
+    element_count: u64,
 }
 
 /// Returns true when the GGUF contains a final output norm tensor.
@@ -50,11 +52,13 @@ pub fn read_output_norm_weights(path: &Path, n_embd: usize) -> Result<(Vec<f32>,
     let absolute = tensor_data_offset(&mut file)? + tensor.offset;
     file.seek(SeekFrom::Start(absolute))
         .context("seek output_norm.weight")?;
-    let mut raw = vec![0u8; tensor.data_size as usize];
+    let gguf_type = GGUFTensorType::from_u32(tensor.tensor_type)
+        .map_err(|e| anyhow::anyhow!("output_norm.weight tensor type: {e}"))?;
+    let mut raw = vec![0u8; gguf_type.calculate_size(tensor.element_count) as usize];
     file.read_exact(&mut raw)
         .context("read output_norm.weight")?;
 
-    let out = dequantize_tensor_to_f32(&raw, tensor.tensor_type)?;
+    let out = dequantize_tensor_to_f32(&raw, gguf_type)?;
 
     if out.len() != n_embd {
         bail!("output_norm len {} != n_embd {}", out.len(), n_embd);
@@ -109,9 +113,7 @@ fn read_metadata_f32(file: &mut File, value_type: u32) -> Result<f32> {
     }
 }
 
-fn dequantize_tensor_to_f32(raw: &[u8], tensor_type: u32) -> Result<Vec<f32>> {
-    let gguf_type =
-        GGUFTensorType::from_u32(tensor_type).map_err(|e| anyhow::anyhow!("tensor type: {e}"))?;
+fn dequantize_tensor_to_f32(raw: &[u8], gguf_type: GGUFTensorType) -> Result<Vec<f32>> {
     match gguf_type {
         GGUFTensorType::F32 => bytes_to_f32(raw),
         GGUFTensorType::F16 => Ok(raw
@@ -187,14 +189,11 @@ fn read_tensor_info(file: &mut File) -> Result<TensorInfo> {
     }
     let tensor_type = read_u32(file)?;
     let offset = read_u64(file)?;
-    let gguf_type = GGUFTensorType::from_u32(tensor_type)
-        .map_err(|e| anyhow::anyhow!("tensor type for {name}: {e}"))?;
-    let data_size = gguf_type.calculate_size(element_count);
     Ok(TensorInfo {
         name,
         tensor_type,
         offset,
-        data_size,
+        element_count,
     })
 }
 
@@ -273,7 +272,50 @@ fn read_u64(file: &mut File) -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::f16_to_f32;
+    use std::io::Write;
+
+    use super::{f16_to_f32, gguf_has_output_norm, read_output_norm_weights};
+
+    /// A GGUF with an expert tensor of a quant type this reader doesn't know (40, MXFP4) ahead of `output_norm.weight`.
+    fn gguf_with_unknown_tensor_type() -> tempfile::NamedTempFile {
+        fn string(out: &mut Vec<u8>, s: &str) {
+            out.extend((s.len() as u64).to_le_bytes());
+            out.extend(s.as_bytes());
+        }
+        fn tensor(out: &mut Vec<u8>, name: &str, len: u64, tensor_type: u32, offset: u64) {
+            string(out, name);
+            out.extend(1u32.to_le_bytes());
+            out.extend(len.to_le_bytes());
+            out.extend(tensor_type.to_le_bytes());
+            out.extend(offset.to_le_bytes());
+        }
+        let mut out = Vec::new();
+        out.extend(super::GGUF_MAGIC.to_le_bytes());
+        out.extend(super::GGUF_VERSION.to_le_bytes());
+        out.extend(2u64.to_le_bytes());
+        out.extend(1u64.to_le_bytes());
+        string(&mut out, "llama.attention.layer_norm_rms_epsilon");
+        out.extend(6u32.to_le_bytes());
+        out.extend(1e-5f32.to_le_bytes());
+        tensor(&mut out, "blk.0.ffn_down_exps.weight", 32, 40, 32);
+        tensor(&mut out, "output_norm.weight", 4, 0, 0);
+        out.resize(out.len().div_ceil(32) * 32, 0);
+        for v in [1.0f32, 2.0, 3.0, 4.0] {
+            out.extend(v.to_le_bytes());
+        }
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&out).unwrap();
+        file
+    }
+
+    #[test]
+    fn reads_past_tensor_types_it_does_not_know() {
+        let file = gguf_with_unknown_tensor_type();
+        assert!(gguf_has_output_norm(file.path()).unwrap());
+        let (weights, eps) = read_output_norm_weights(file.path(), 4).unwrap();
+        assert_eq!(weights, vec![1.0, 2.0, 3.0, 4.0]);
+        assert!((eps - 1e-5).abs() < 1e-9);
+    }
 
     #[test]
     fn f16_to_f32_known_values() {

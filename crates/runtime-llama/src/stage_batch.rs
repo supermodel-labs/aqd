@@ -299,11 +299,25 @@ impl<'m> Scheduler<'m> {
             stub: if role == StageRole::Upstream { crate::stage_stub::stub_mode() } else { None },
         })
         .and_then(|mut s| {
+            if role == StageRole::Upstream {
+                s.probe_rows()?;
+            }
             if let Some(m @ crate::stage_stub::StubMode::Record(_)) = s.stub.clone() {
                 s.calibrate(&m)?;
             }
             Ok(s)
         })
+    }
+
+    /// Upstream rows are read as h_nextn, which only some model graphs set. Decode one token and read its row, so a
+    /// model without one fails here (and its jobs run one context each) instead of shipping a stale buffer.
+    fn probe_rows(&mut self) -> Result<()> {
+        let mut b = LlamaBatch::new(1, 1);
+        b.add(LlamaToken(0), 0, &[0], false).map_err(|e| anyhow::anyhow!("probe add: {e}"))?;
+        let decoded = tgt_mut(&mut self.ctxs).decode(&mut b).map_err(|e| anyhow::anyhow!("probe decode: {e}"));
+        let read = decoded.and_then(|()| self.read_row(0).map(drop));
+        self.clear_seq(0);
+        read.context("this model's graph exposes no boundary rows for batched split decode")
     }
 
     /// Test only (AQD_SPLIT_STUB=record:DIR): real forward time for 1..4 sequences x 1..8 rows each.

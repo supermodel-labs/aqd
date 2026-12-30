@@ -241,9 +241,14 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
             packed = ggml_concat(ctx0, packed, block, 0);
         }
         packed = ggml_cont(ctx0, packed);
+        // a split stage reads each token's boundary row as h_nextn
+        res->t_h_nextn = packed;
         // keep the output-id input in the graph; an unused one is never allocated
         if (inp_out_ids) {
             packed = ggml_get_rows(ctx0, packed, inp_out_ids);
+            if (!crop_after_nextn(inp_out_ids)) {
+                res->t_h_nextn = packed;
+            }
         }
         cb(packed, "result_embd", -1);
         res->t_embd = packed;
