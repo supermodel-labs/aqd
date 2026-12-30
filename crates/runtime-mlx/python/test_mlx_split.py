@@ -15,6 +15,7 @@ from mlx_split import (
     classify_key,
     gemma4_cut_error,
     inkling_cut_error,
+    kv_elems_from_config,
     n_layers_from_config,
     qwen35_cut_error,
     qwen4_cut_error,
@@ -239,6 +240,23 @@ class Gemma4CutTests(unittest.TestCase):
         # Missing fields take mlx-lm's defaults (the small models'), as the engine loads them.
         self.assertIsNotNone(gemma4_cut_error({"model_type": "gemma4", "text_config": {}}, 15))
         self.assertIsNone(gemma4_cut_error({"model_type": "llama"}, 15))
+
+
+class KvElemsTests(unittest.TestCase):
+    def test_gemma4_sliding_and_full_layers(self) -> None:
+        # Gemma-4-26B-A4B: 8 KV heads of 256 on sliding layers; 2 of 512 on full layers (K and V share weights).
+        text = {"layer_types": ["sliding_attention"] * 5 + ["full_attention"], "num_key_value_heads": 8,
+                "num_attention_heads": 16, "head_dim": 256, "global_head_dim": 512, "num_global_key_value_heads": 2,
+                "attention_k_eq_v": True}
+        self.assertEqual(kv_elems_from_config({"model_type": "gemma4", "text_config": text}), [4096] * 5 + [2048])
+
+    def test_linear_layers_cache_nothing(self) -> None:
+        config = {"text_config": {"layer_types": ["linear_attention"] * 3 + ["full_attention"],
+                                  "num_key_value_heads": 2, "num_attention_heads": 16, "head_dim": 256}}
+        self.assertEqual(kv_elems_from_config(config), [0, 0, 0, 1024])
+
+    def test_without_layer_types(self) -> None:
+        self.assertIsNone(kv_elems_from_config({"num_key_value_heads": 2, "head_dim": 64}))
 
 
 class DenseLayerBoundaryTests(unittest.TestCase):

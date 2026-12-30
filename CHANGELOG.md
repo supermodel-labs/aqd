@@ -13,6 +13,7 @@ Add a line under **[Unreleased]** in the same pull request as the change. When r
 - GGUF splits of Llama, Qwen3 (dense) and Inkling-2-Mini answer correctly. Their upstream stage sent stale data downstream: the batched split stage reads each token's boundary row as the graph's nextn hidden state, which those graphs never set. They set it now, and the batched stage checks at startup that the model's graph produces it, falling back to one context per job when it doesn't.
 - A split stage reads the GGUF tensor index past tensor types the reader doesn't know (Inkling-2-Mini's MXFP4 experts failed every split job with "Unknown GGUF tensor type: 40").
 - MLX splits of Gemma 4 (Gemma-4-26B-A4B) run. The first stage failed every job with "model has no embedding layer": the engine didn't find Gemma 4's text model under `Model.model.language_model`. The split stages now run it as the whole model does: scaled embeddings, a sliding-window or full-attention mask per layer, and the final logit softcap. Split output matches the full model's exactly. `mlx_split.py` refuses to cut the small Gemma 4 models (per-layer inputs, KV-shared layers), which can't be split.
+- `mlx_split.py` reports each layer's KV cache size (`kv_elems_per_layer`) from `layer_types` and each kind's head geometry, as `gguf-shard` does for GGUF. Gemma 4 MLX packages had counted only the full-attention layers, at the sliding layers' head size: 40,960 bytes per token of context instead of 225,280.
 
 ## [0.4.2] - 2026-12-29
 
