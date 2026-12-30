@@ -3625,29 +3625,6 @@ def _is_gemma4(model) -> bool:
     return type(_transformer_trunk(model)).__module__.startswith("mlx_lm.models.gemma4_text")
 
 
-def _final_logit_softcap(model, config: dict):
-    """The model's final logit softcap as a function of the logits (its own compiled one, so a split stage's logits
-    match the whole model's bit for bit), or None when the model has none."""
-    cap = None
-    for section in (config, config.get("text_config")):
-        if isinstance(section, dict) and section.get("final_logit_softcapping"):
-            cap = float(section["final_logit_softcapping"])
-    if not cap:
-        return None
-    import sys
-
-    fn = None
-    for module in (type(model).__module__, type(_transformer_trunk(model)).__module__):
-        fn = getattr(sys.modules.get(module), "logit_softcap", None)
-        if fn is not None:
-            break
-    if fn is None:
-        import mlx.core as mx
-
-        return lambda x: mx.tanh(x / cap) * cap
-    return lambda x: fn(cap, x)
-
-
 def _is_qwen4_exp(model) -> bool:
     """Hyper-connection Qwen (qwen4_exp; Qwen4 MoE loads into it): hc_count residual streams instead of one."""
     return type(model).__module__.startswith("mlx_lm.models.qwen4_exp")
@@ -6310,11 +6287,16 @@ class MlxEngine:
         self._qwen4 = _is_qwen4_exp(self.model)
         self._qwen4_ids = {}
         self._gemma4 = _is_gemma4(self.model)
-        # Inkling's head applies its own softcap (_inkling_logits).
-        self._softcap = None if self._inkling else _final_logit_softcap(self.model, config)
-        if self._gemma4 and self.role != "full":
+        self._softcap = None
+        if self._gemma4:
+            from mlx_lm.models.gemma4_text.model import logit_softcap
+
             text = _transformer_trunk(self.model).config
-            if text.hidden_size_per_layer_input or text.num_kv_shared_layers:
+            cap = text.final_logit_softcapping
+            if cap:
+                # Model.__call__'s own compiled softcap, so split logits match the whole model's bit for bit.
+                self._softcap = lambda logits: logit_softcap(cap, logits)
+            if self.role != "full" and (text.hidden_size_per_layer_input or text.num_kv_shared_layers):
                 # Per-layer inputs read every token id on every layer, and KV-shared layers read earlier layers'
                 # caches: neither crosses a stage boundary (mlx_split.gemma4_cut_error refuses such splits).
                 raise RuntimeError("gemma4 split: per-layer inputs and KV-shared layers can't be split across stages")

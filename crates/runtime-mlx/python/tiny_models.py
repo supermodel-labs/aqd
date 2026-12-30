@@ -290,16 +290,6 @@ GEMMA4_TEXT = dict(
 )
 
 
-def have_gemma4() -> bool:
-    if not HAVE_MLX:
-        return False
-    try:
-        from mlx_lm.models import gemma4  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
 def build_gemma4(dest: Path) -> None:
     from mlx_lm.models import gemma4
 
@@ -332,7 +322,7 @@ ARCHS = [
     Arch("qwen4_exp", build_qwen4, QWEN4_LAYERS, 6, write_head=qwen4_head, available=have_qwen4),
     Arch("glm4_moe_lite", build_glm, GLM["num_hidden_layers"], 3, write_head=glm_head),
     # Off the 3-layer pattern: each stage gets its layer kinds (and full-attention shapes) from layer_types.
-    Arch("gemma4", build_gemma4, GEMMA4_TEXT["num_hidden_layers"], 4, available=have_gemma4),
+    Arch("gemma4", build_gemma4, GEMMA4_TEXT["num_hidden_layers"], 4),
     # Cut at the loop's end (the splitter refuses cuts inside the loop or off the residual block). DSpark is opt-in.
     Arch("inkling2_loop", build_inkling, INKLING_TEXT["num_hidden_layers"], 4, write_head=inkling_head,
          env={"AQD_DSPARK": "1"}),
