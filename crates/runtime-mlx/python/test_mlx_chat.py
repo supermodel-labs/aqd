@@ -515,3 +515,28 @@ class SplitReplyThinkTests(unittest.TestCase):
         split = eng._split_reply_split(slot)
         self.assertTrue(split.in_think)
         self.assertEqual(split.mode, "inkling")
+
+
+class SplitPrefillRenderTests(unittest.TestCase):
+    """Stage 0 of an MLX split renders the prompt: it must use the request's reasoning options, or enable_thinking
+    is dropped and the model answers without thinking."""
+
+    def test_prefill_export_renders_with_the_requests_thinking_options(self) -> None:
+        import mlx_engine
+
+        eng = mlx_engine.MlxEngine()
+        seen = {}
+
+        class Stop(Exception):
+            pass
+
+        def fake_tokenize(messages, **kwargs):
+            seen.update(kwargs)
+            raise Stop
+
+        eng.tokenize_messages = fake_tokenize
+        with self.assertRaises(Stop):
+            eng.prefill_export([{"role": "user", "content": "hi"}], 64, 1, "j1",
+                               enable_thinking=True, chat_template_kwargs={"reasoning_effort": "low"})
+        self.assertTrue(seen["enable_thinking"])
+        self.assertEqual(seen["chat_template_kwargs"], {"reasoning_effort": "low"})

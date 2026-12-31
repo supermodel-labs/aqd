@@ -8301,6 +8301,8 @@ class MlxEngine:
         job_id: str | None = None,
         tools=None,
         tool_choice=None,
+        enable_thinking: bool = False,
+        chat_template_kwargs: dict | None = None,
     ) -> None:
         import mlx.core as mx
 
@@ -8309,7 +8311,11 @@ class MlxEngine:
             messages, tools, tool_choice
         )
         tokens = self.tokenize_messages(
-            messages, tools=active_tools, tool_choice=choice_wire
+            messages,
+            enable_thinking=enable_thinking,
+            tools=active_tools,
+            tool_choice=choice_wire,
+            chat_template_kwargs=chat_template_kwargs,
         )
         slot.prompt_tokens = tokens
         slot.generated = []
@@ -9161,6 +9167,8 @@ def handle(req: dict) -> None:
     if cmd == "prefill_export":
         tools = req.get("tools")
         tool_choice = req.get("tool_choice")
+        reasoning = req.get("reasoning") or {}
+        kwargs = reasoning.get("chat_template_kwargs")
         try:
             ENGINE.prefill_export(
                 req.get("messages") or [],
@@ -9169,6 +9177,8 @@ def handle(req: dict) -> None:
                 req.get("job_id"),
                 tools=tools,
                 tool_choice=tool_choice,
+                enable_thinking=bool(reasoning.get("enable_thinking", False)),
+                chat_template_kwargs=kwargs if isinstance(kwargs, dict) else None,
             )
         except ToolChoiceError as exc:
             emit({"id": req_id, "ok": False, "error": str(exc)})

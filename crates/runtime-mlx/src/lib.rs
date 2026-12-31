@@ -286,11 +286,17 @@ impl MlxRuntime {
     ) -> Result<Vec<u32>> {
         let job_key = task.envelope.job_id.to_string();
         let tools = ToolCallParams::from_task(task);
+        let template_src = mlx_chat_template_src(&self.model_path);
+        let supports_thinking =
+            template_src.contains("enable_thinking") || template_src.contains("enable_reasoning");
+        let reasoning =
+            ReasoningOptions::from_task(task).with_model_default(supports_thinking, &template_src);
         self.engine.prefill_export(
             &task.messages,
             chunk_size.max(1),
             Some(job_key.as_str()),
             &tools,
+            &reasoning,
             &mut on_chunk,
         )
     }

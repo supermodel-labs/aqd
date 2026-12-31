@@ -527,27 +527,25 @@ impl MlxSidecar {
         chunk_size: u32,
         job_id: Option<&str>,
         tools: &ToolCallParams,
+        reasoning: &ReasoningOptions,
         on_chunk: &mut dyn FnMut(PrefillHandoff) -> Result<()>,
     ) -> Result<Vec<u32>> {
+        // Rendered with the request's reasoning options, as `tokenize` and `generate` are: without them a split
+        // prompt dropped enable_thinking and the model answered without thinking.
         let mut body = json!({
             "cmd": "prefill_export",
             "messages": messages,
             "chunk_size": chunk_size,
+            "reasoning": {
+                "enable_thinking": reasoning.enable_thinking,
+            },
         });
-        if tools.is_active() {
-            if let Some(tools_json) = tools.tools_json.as_deref() {
-                if let Ok(value) = serde_json::from_str::<Value>(tools_json) {
-                    body["tools"] = value;
-                }
-            }
-            if let Some(choice) = tools.tool_choice_json.as_deref() {
-                if let Ok(value) = serde_json::from_str::<Value>(choice) {
-                    body["tool_choice"] = value;
-                } else {
-                    body["tool_choice"] = json!(choice);
-                }
+        if let Some(kwargs) = reasoning.chat_template_kwargs_json.as_deref() {
+            if let Ok(value) = serde_json::from_str::<Value>(kwargs) {
+                body["reasoning"]["chat_template_kwargs"] = value;
             }
         }
+        insert_tools(&mut body, tools);
         if let Some(job_id) = job_id.map(str::trim).filter(|s| !s.is_empty()) {
             body["job_id"] = json!(job_id);
         }
