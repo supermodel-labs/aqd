@@ -480,3 +480,38 @@ class SplitToolPassTests(unittest.TestCase):
         self.assertIn("j2", eng.split_tools)
         eng.cancel_job("j2")
         self.assertNotIn("j2", eng.split_tools)
+
+
+class SplitReplyThinkTests(unittest.TestCase):
+    """Stage 1 of a split never renders the prompt, so it reads from the prompt's ids whether the reply starts inside
+    a think block. It used to decide once at load (Inkling only), so a Qwen split with enable_thinking put the whole
+    trace in content."""
+
+    def engine(self, prompt: str, inkling_opens: bool = False):
+        import mlx_engine
+
+        eng = mlx_engine.MlxEngine()
+        eng.tokenizer = type("Tok", (), {"decode": staticmethod(lambda ids: prompt)})()
+        eng._reply_opens_thinking = inkling_opens
+        eng._inkling = inkling_opens
+        slot = mlx_engine.SplitState()
+        slot.prompt_tokens = list(range(10))
+        return eng, slot
+
+    def test_open_think_in_the_prompt_starts_the_reply_in_reasoning(self) -> None:
+        eng, slot = self.engine("<|im_start|>assistant\n<think>\n")
+        split = eng._split_reply_split(slot)
+        self.assertTrue(split.in_think)
+        pieces = split.feed("Add them up.</think>\n\n391")
+        self.assertEqual("".join(p for k, p in pieces if k == "reasoning").strip(), "Add them up.")
+        self.assertEqual("".join(p for k, p in pieces if k == "content").strip(), "391")
+
+    def test_thinking_off_leaves_the_reply_as_content(self) -> None:
+        eng, slot = self.engine("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+        self.assertFalse(eng._split_reply_split(slot).in_think)
+
+    def test_load_time_answer_still_applies_without_an_open_tag(self) -> None:
+        eng, slot = self.engine("<|im_start|>assistant\n", inkling_opens=True)
+        split = eng._split_reply_split(slot)
+        self.assertTrue(split.in_think)
+        self.assertEqual(split.mode, "inkling")

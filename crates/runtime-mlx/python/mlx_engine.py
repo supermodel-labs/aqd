@@ -8523,6 +8523,21 @@ class MlxEngine:
                 out.append((hp, self._logits_from_hidden_post(hp)))
         return out
 
+    def _split_reply_split(self, slot: SplitState) -> ThinkSplit:
+        """Stage 1's reasoning splitter for a job's reply. Stage 1 never renders the prompt, but the prefill brings its
+        ids: when the generation prompt left a think block open (Qwen with enable_thinking prefills `<think>`), the
+        reply starts inside it, as `ThinkSplit.from_prompt` decides on a full model. Otherwise the load-time answer
+        (Inkling's template always opens one)."""
+        tail = slot.prompt_tokens[-64:] if slot.prompt_tokens else []
+        try:
+            split = ThinkSplit.from_prompt(self.tokenizer.decode(list(tail)) if tail else "")
+        except Exception:
+            split = ThinkSplit(in_think=False)
+        if split.in_think:
+            return split
+        opens = bool(getattr(self, "_reply_opens_thinking", False))
+        return ThinkSplit(in_think=opens, mode=("inkling" if self._inkling else "think") if opens else None)
+
     def split_tool_pass(self, req: dict, out: dict) -> dict:
         """Stage 1: pull tool-call markup out of a split round's text into `tool_calls`, as the full-model path does
         (`emit_generation_pieces`). The job's first round carries the request's `tools` / `tool_choice`; later rounds
@@ -8627,8 +8642,7 @@ class MlxEngine:
         slot.rounds[0] += 1
         out, stop, text, reasoning = [], False, [], []
         if slot.reply_split is None:
-            opens = bool(getattr(self, "_reply_opens_thinking", False))
-            slot.reply_split = ThinkSplit(in_think=opens, mode="think" if opens else None)
+            slot.reply_split = self._split_reply_split(slot)
         eos = getattr(self.tokenizer, "eos_token_id", None)
         for token in emitted:
             out.append(token)
@@ -8922,12 +8936,7 @@ class MlxEngine:
                 token = int(mx.random.categorical(row / temp).item())
         raw = self.tokenizer.decode([token])
         if slot.reply_split is None:
-            slot.reply_split = ThinkSplit(
-                in_think=bool(getattr(self, "_reply_opens_thinking", False)),
-                mode="inkling" if getattr(self, "_reply_opens_thinking", False) and self._inkling else (
-                    "think" if getattr(self, "_reply_opens_thinking", False) else None
-                ),
-            )
+            slot.reply_split = self._split_reply_split(slot)
         pieces = slot.reply_split.feed(raw)
         text = "".join(piece for kind, piece in pieces if kind == "content")
         reasoning = "".join(piece for kind, piece in pieces if kind == "reasoning")

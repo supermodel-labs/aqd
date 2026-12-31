@@ -17,6 +17,7 @@ Add a line under **[Unreleased]** in the same pull request as the change. When r
 - GGUF split stages of M-RoPE models (Qwen3.5 family, Qwen3.8-Flash-Next / `qwen4exp`) now decode exactly like the whole model. The downstream stage injected boundary rows with one position each, but llama.cpp reads all four M-RoPE sections for an embedding row and took sections 1–3 from past the allocation, so full-attention layers rotated by garbage positions and greedy output drifted from the full model, differently from run to run.
 - MLX 4-bit conversion of Qwen3.8-Flash-Next quantizes its PLE n-gram tables (at group size 32). They are 160 wide, which the 4-bit group size (64) does not divide, so mlx-lm left them in bf16 and the "4-bit" package came out at 161 GB, over half of it in those tables. The pinned mlx-lm fork now has `quant_group_size_fallback`, which `qwen4_exp` sets.
 - MLX split serving returns tool calls. Stage 1 now gets the request's tools and splits tool-call markup out of each round's text, as a single-machine MLX worker does, so a call comes back as `tool_calls` (finish reason `tool_calls`) instead of raw `<tool_call>` text in `content`.
+- MLX split serving separates reasoning when the prompt opens a think block (Qwen with `enable_thinking`). Stage 1 never renders the prompt and assumed a reply opens thinking only for Inkling, so the trace came back as content; it now reads that from the prompt's ids, as a single-machine worker does.
 
 ## [0.4.2] - 2026-12-29
 
