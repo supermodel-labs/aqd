@@ -277,6 +277,27 @@ def inkling_head(model_dir: Path) -> None:
     mx.save_safetensors(str(model_dir / engine.MTP_FILE), weights, {"format": "pt"})
 
 
+# ---- gemma4 (Gemma-4-26B-A4B: sliding + full attention, MoE, tied and softcapped head) ----
+
+GEMMA4_TEXT = dict(
+    model_type="gemma4_text", hidden_size=128, num_hidden_layers=6, intermediate_size=256, num_attention_heads=4,
+    head_dim=32, global_head_dim=64, num_key_value_heads=2, num_global_key_value_heads=1, attention_k_eq_v=True,
+    vocab_size=VOCAB, vocab_size_per_layer_input=VOCAB, hidden_size_per_layer_input=0, num_kv_shared_layers=0,
+    # A window shorter than the parity prompt plus its decode steps, so the sliding layers' caches rotate.
+    sliding_window=8, layer_types=["sliding_attention", "sliding_attention", "full_attention"] * 2,
+    final_logit_softcapping=30.0, use_double_wide_mlp=False, enable_moe_block=True, num_experts=8, top_k_experts=2,
+    moe_intermediate_size=64, tie_word_embeddings=True, rms_norm_eps=1e-6,
+)
+
+
+def build_gemma4(dest: Path) -> None:
+    from mlx_lm.models import gemma4
+
+    mx.random.seed(0)
+    model = gemma4.Model(gemma4.ModelArgs(model_type="gemma4", text_config=dict(GEMMA4_TEXT), vocab_size=VOCAB))
+    _save(dest, model, {"model_type": "gemma4", "text_config": dict(GEMMA4_TEXT), "vocab_size": VOCAB})
+
+
 # ---- registry ----
 
 @dataclass(frozen=True)
@@ -300,6 +321,8 @@ ARCHS = [
     # Off the 4-layer pattern: qwen4_exp types layers from layer_types, which the splitter cuts per shard.
     Arch("qwen4_exp", build_qwen4, QWEN4_LAYERS, 6, write_head=qwen4_head, available=have_qwen4),
     Arch("glm4_moe_lite", build_glm, GLM["num_hidden_layers"], 3, write_head=glm_head),
+    # Off the 3-layer pattern: each stage gets its layer kinds (and full-attention shapes) from layer_types.
+    Arch("gemma4", build_gemma4, GEMMA4_TEXT["num_hidden_layers"], 4),
     # Cut at the loop's end (the splitter refuses cuts inside the loop or off the residual block). DSpark is opt-in.
     Arch("inkling2_loop", build_inkling, INKLING_TEXT["num_hidden_layers"], 4, write_head=inkling_head,
          env={"AQD_DSPARK": "1"}),

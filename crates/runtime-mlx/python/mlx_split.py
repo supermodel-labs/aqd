@@ -80,6 +80,34 @@ def kv_layers_from_config(config: dict) -> list[int] | None:
     return None
 
 
+def kv_elems_from_config(config: dict) -> list[int] | None:
+    """KV elements (K + V) each layer caches per token, from layer_types and each kind's head geometry, as gguf-shard
+    writes kv_elems_per_layer: linear-attention layers cache none, sliding and full layers their heads × head size × 2.
+    Gemma 4's full layers have their own geometry (global_head_dim, and num_global_key_value_heads when K and V share
+    weights). None without layer_types: the manifest's uniform fields describe the model then."""
+    for section in config_sections(config):
+        types = section.get("layer_types")
+        if not isinstance(types, list) or not types:
+            continue
+        n_kv_heads = first_positive_int(section, ("num_key_value_heads", "n_kv_heads")) or 1
+        n_heads = first_positive_int(section, ("num_attention_heads", "n_heads")) or n_kv_heads
+        hidden = first_positive_int(section, ("hidden_size", "dim", "n_embd")) or 0
+        head_dim = first_positive_int(section, ("head_dim",)) or max(hidden // n_heads, 1)
+        global_head_dim = first_positive_int(section, ("global_head_dim",)) or head_dim
+        global_kv_heads = first_positive_int(section, ("num_global_key_value_heads",))
+        shared_kv = bool(section.get("attention_k_eq_v")) and global_kv_heads is not None
+        elems = []
+        for kind in types:
+            if kind == "linear_attention":
+                elems.append(0)
+            elif kind == "full_attention":
+                elems.append((global_kv_heads if shared_kv else n_kv_heads) * global_head_dim * 2)
+            else:
+                elems.append(n_kv_heads * head_dim * 2)
+        return elems
+    return None
+
+
 def inkling_geometry(config: dict) -> tuple[int, int, int] | None:
     """(core_start, core_end, block) for an Inkling loop, else None."""
     if config.get("model_type") != "inkling2_loop":
@@ -172,6 +200,20 @@ def qwen4_cut_error(config: dict, cut: int) -> str | None:
             kinds = {"linear" if kind == "linear_attention" else "attention" for kind in types[lo:hi]}
             if kinds != {"linear", "attention"}:
                 return f"split layer {cut}: layers [{lo}, {hi}) need both an attention and a deltanet layer"
+    return None
+
+
+def gemma4_cut_error(config: dict, cut: int) -> str | None:
+    """Gemma 4 splits only without per-layer inputs (every layer reads every token id, which only the first stage
+    has) and without KV-shared layers (they read earlier layers' caches): Gemma-4-26B-A4B, not E2B/E4B.
+    Missing fields take mlx-lm's gemma4_text defaults, which have both."""
+    if not str(config.get("model_type", "")).startswith("gemma4"):
+        return None
+    text = config.get("text_config") if isinstance(config.get("text_config"), dict) else config
+    if text.get("hidden_size_per_layer_input", 256):
+        return f"split layer {cut}: Gemma 4 per-layer inputs need the token ids on every stage; this model can't be split"
+    if text.get("num_kv_shared_layers", 20):
+        return f"split layer {cut}: Gemma 4 KV-shared layers read earlier layers' caches; this model can't be split"
     return None
 
 
@@ -383,7 +425,8 @@ def split_model(model_dir: Path, out_dir: Path, cut: int | None) -> dict:
         cut = (n_layers + 1) // 2
     if cut < 1 or cut >= n_layers:
         raise SystemExit(f"split layer {cut} out of range for {n_layers} layers")
-    cut_error = inkling_cut_error(config, cut) or qwen4_cut_error(config, cut) or qwen35_cut_error(config, cut)
+    cut_error = (inkling_cut_error(config, cut) or qwen4_cut_error(config, cut) or qwen35_cut_error(config, cut)
+                 or gemma4_cut_error(config, cut))
     if cut_error:
         raise SystemExit(cut_error)
 
@@ -464,6 +507,9 @@ def split_model(model_dir: Path, out_dir: Path, cut: int | None) -> dict:
     }
     if kv_layers:
         result["kv_layers"] = kv_layers
+    kv_elems = kv_elems_from_config(config)
+    if kv_elems:
+        result["kv_elems_per_layer"] = kv_elems
     return result
 
 
