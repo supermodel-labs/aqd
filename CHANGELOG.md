@@ -14,6 +14,7 @@ Add a line under **[Unreleased]** in the same pull request as the change. When r
 - A split stage reads the GGUF tensor index past tensor types the reader doesn't know (Inkling-2-Mini's MXFP4 experts failed every split job with "Unknown GGUF tensor type: 40").
 - MLX splits of Gemma 4 (Gemma-4-26B-A4B) run. The first stage failed every job with "model has no embedding layer": the engine didn't find Gemma 4's text model under `Model.model.language_model`. The split stages now run it as the whole model does: scaled embeddings, a sliding-window or full-attention mask per layer, and the final logit softcap. Split output matches the full model's exactly. `mlx_split.py` refuses to cut the small Gemma 4 models (per-layer inputs, KV-shared layers), which can't be split.
 - `mlx_split.py` reports each layer's KV cache size (`kv_elems_per_layer`) from `layer_types` and each kind's head geometry, as `gguf-shard` does for GGUF. Gemma 4 MLX packages had counted only the full-attention layers, at the sliding layers' head size: 40,960 bytes per token of context instead of 225,280.
+- GGUF split stages of M-RoPE models (Qwen3.5 family, Qwen3.8-Flash-Next / `qwen4exp`) now decode exactly like the whole model. The downstream stage injected boundary rows with one position each, but llama.cpp reads all four M-RoPE sections for an embedding row and took sections 1–3 from past the allocation, so full-attention layers rotated by garbage positions and greedy output drifted from the full model, differently from run to run.
 
 ## [0.4.2] - 2026-12-29
 

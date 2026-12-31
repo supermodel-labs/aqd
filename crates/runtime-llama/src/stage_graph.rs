@@ -344,7 +344,7 @@ impl<'a> DownstreamGraph<'a> {
             // all rows of the chunk in one decode (logits on the final prompt row only)
             let first = (handoff.chunk_start as i32) + start_i as i32;
             trim_kv_from(&mut self.ctx, first.max(0) as usize)?;
-            let mut embd = EmbdBatch::new(chunk_len - start_i, self.n_embd);
+            let mut embd = EmbdBatch::new(self.model, chunk_len - start_i, self.n_embd);
             for i in start_i..chunk_len {
                 let pos = (handoff.chunk_start as i32) + i as i32;
                 let row = &handoff.hiddens[i * self.n_embd..(i + 1) * self.n_embd];
@@ -419,7 +419,7 @@ impl<'a> DownstreamGraph<'a> {
         // Occupied slots (stale decode tokens from a post-decode session snapshot)
         // must be dropped first; llama.cpp otherwise returns `n_tokens == 0`.
         trim_kv_from(&mut self.ctx, pos.max(0) as usize)?;
-        let mut embd = EmbdBatch::new(1, self.n_embd);
+        let mut embd = EmbdBatch::new(self.model, 1, self.n_embd);
         embd.add(row, pos, want_logits)
             .context("add boundary embedding")?;
         let mut batch = into_llama_batch(embd)?;

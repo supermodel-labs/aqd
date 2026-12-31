@@ -603,6 +603,19 @@ impl LlamaModel {
         unsafe { llama_cpp_sys_2::llama_model_n_embd_inp(self.model.as_ptr()) }
     }
 
+    /// Positions llama.cpp reads for each *embedding* row of a `llama_batch`
+    /// (`llama_hparams::n_pos_per_embd`): 4 for M-RoPE models (`mrope`, `imrope`:
+    /// Qwen2-VL, Qwen3-VL, Qwen3.5, qwen4exp, ...), else 1. Embedding rows take them
+    /// section-major, `pos[j * n_tokens + i]`, so `pos` must hold `n_tokens * n` entries.
+    /// Token rows always take one position, which llama.cpp expands itself.
+    #[must_use]
+    pub fn n_pos_per_embd(&self) -> usize {
+        match unsafe { llama_cpp_sys_2::llama_model_rope_type(self.model.as_ptr()) } {
+            llama_cpp_sys_2::LLAMA_ROPE_TYPE_MROPE | llama_cpp_sys_2::LLAMA_ROPE_TYPE_IMROPE => 4,
+            _ => 1,
+        }
+    }
+
     /// The model's *output* embedding width (`n_embd_out`). This is the width
     /// llama.cpp actually extracts embeddings at — `n_embd` and `n_embd_out`
     /// diverge when `{arch}.embedding_length_out` is present (deepstack models

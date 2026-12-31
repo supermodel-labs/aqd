@@ -20,7 +20,7 @@ The Rust crates stay at `llama-cpp-sys-2@0.1.154` / `llama-cpp-2@0.1.154`. The C
 
 `./scripts/vendor-llama-cpp.sh` rsyncs crates.io 0.1.154 first and **drops** the `79c69f4` tree plus items 6–10. Do not run it to refresh this pin.
 
-`llama-cpp-2@0.1.154` is vendored with the matching `openai` module and `ChatTemplateResult` helpers restored from 0.1.146. Native MTP is `llama_cpp_2::speculative::MtpSpeculative` behind the `common` feature.
+`llama-cpp-2@0.1.154` is vendored with the matching `openai` module and `ChatTemplateResult` helpers restored from 0.1.146. It also adds `LlamaModel::n_pos_per_embd()` (4 for `mrope` / `imrope` models), which `EmbdBatch` uses to give every embedding row all its M-RoPE positions. Native MTP is `llama_cpp_2::speculative::MtpSpeculative` behind the `common` feature.
 
 Regenerate after upgrading the crates.io version:
 
