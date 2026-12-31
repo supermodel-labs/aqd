@@ -67,6 +67,8 @@ pub struct SplitRound {
     pub stop: bool,
     pub send: Vec<u32>,
     pub pos: u32,
+    /// OpenAI-style calls the engine parsed out of this round's text (requests with tools only).
+    pub tool_calls: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,21 +307,7 @@ impl MlxSidecar {
         if let Some(effort) = reasoning.reasoning_effort {
             body["reasoning"]["reasoning_effort"] = json!(effort);
         }
-        if tools.is_active() {
-            if let Some(tools_json) = tools.tools_json.as_deref() {
-                if let Ok(value) = serde_json::from_str::<Value>(tools_json) {
-                    body["tools"] = value;
-                }
-            }
-            if let Some(choice) = tools.tool_choice_json.as_deref() {
-                if let Ok(value) = serde_json::from_str::<Value>(choice) {
-                    body["tool_choice"] = value;
-                } else {
-                    body["tool_choice"] = json!(choice);
-                }
-            }
-            body["parallel_tool_calls"] = json!(tools.parallel_tool_calls);
-        }
+        insert_tools(&mut body, tools);
         if let Some(session) = session_id {
             body["session_id"] = json!(session);
         }
@@ -641,12 +629,17 @@ impl MlxSidecar {
         sampling: &SamplingParams,
         max_new: u32,
         job_id: Option<&str>,
+        tools: Option<&ToolCallParams>,
     ) -> Result<SplitRound> {
         let mut body = json!({
             "cmd": "split_round",
             "sampling": sampling_json(sampling),
             "max_new": max_new,
         });
+        // The job's first round names the request's tools, so stage 1 splits tool calls out of the text.
+        if let Some(tools) = tools {
+            insert_tools(&mut body, tools);
+        }
         if let Some(handoff) = boundary {
             body["handoff_b64"] = json!(B64.encode(handoff.encode()));
         }
@@ -670,6 +663,7 @@ impl MlxSidecar {
             stop: reply.get("stop").and_then(|v| v.as_bool()).unwrap_or(false),
             send: ids("send"),
             pos: reply.get("pos").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            tool_calls: reply.get("tool_calls").filter(|v| v.as_array().is_some_and(|a| !a.is_empty())).cloned(),
         })
     }
 
@@ -1027,6 +1021,26 @@ pub fn mlx_python() -> Result<String> {
     bail!("No MLX runtime at {expected}")
 }
 
+
+/// The request's tools, tool_choice and parallel_tool_calls on a sidecar command (nothing when tools are off).
+fn insert_tools(body: &mut Value, tools: &ToolCallParams) {
+    if !tools.is_active() {
+        return;
+    }
+    if let Some(tools_json) = tools.tools_json.as_deref() {
+        if let Ok(value) = serde_json::from_str::<Value>(tools_json) {
+            body["tools"] = value;
+        }
+    }
+    if let Some(choice) = tools.tool_choice_json.as_deref() {
+        if let Ok(value) = serde_json::from_str::<Value>(choice) {
+            body["tool_choice"] = value;
+        } else {
+            body["tool_choice"] = json!(choice);
+        }
+    }
+    body["parallel_tool_calls"] = json!(tools.parallel_tool_calls);
+}
 
 fn sampling_json(sampling: &SamplingParams) -> Value {
     let mut obj = json!({

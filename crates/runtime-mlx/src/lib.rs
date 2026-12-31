@@ -323,8 +323,9 @@ impl MlxRuntime {
         sampling: &SamplingParams,
         max_new: u32,
         job_id: Option<&str>,
+        tools: Option<&ToolCallParams>,
     ) -> Result<SplitRound> {
-        self.engine.split_round(boundary, sampling, max_new, job_id)
+        self.engine.split_round(boundary, sampling, max_new, job_id, tools)
     }
 
     pub fn ingest_prefill(&self, handoff: &PrefillHandoff, job_id: Option<&str>) -> Result<()> {

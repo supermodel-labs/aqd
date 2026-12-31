@@ -3010,6 +3010,7 @@ async fn handle_physical_downstream_mlx(
     type DecodeReqTx = std::sync::mpsc::Sender<(Vec<u32>, u32, std::sync::mpsc::Sender<PrefillHandoff>)>;
     let (decode_ready_tx, decode_ready_rx) = std::sync::mpsc::channel::<DecodeReqTx>();
     let sampling = aqd_proto::SamplingParams::from_task(&task);
+    let tools = aqd_proto::ToolCallParams::from_task(&task);
     let mlx_job = mlx.clone();
     let control_stream = control.clone();
     let runtime_handle = tokio::runtime::Handle::current();
@@ -3037,15 +3038,45 @@ async fn handle_physical_downstream_mlx(
             let trace = aqd_profile::dev_var("AQD_SPLIT_TRACE").map(|v| v == "1").unwrap_or(false);
             let (mut t_round, mut t_wire, mut rounds) = (Duration::ZERO, Duration::ZERO, 0u32);
             let mut boundary: Option<PrefillHandoff> = None;
+            // Everything streamed, kept for the final message: non-streamed responses take tool calls from it.
+            let mut parsed = aqd_proto::ParsedAssistantMessage::default();
             loop {
                 job_was_cancelled(&cancel_decode)?;
                 let remaining = max_tokens.saturating_sub(output.tokens_sampled).max(1);
                 let t0 = std::time::Instant::now();
-                let round = mlx_job.split_round(boundary.as_ref(), &sampling, remaining, Some(&job_key))?;
+                // Tools go with the first round only; stage 1 keeps the job's tool-call splitter.
+                let round_tools = boundary.is_none().then_some(&tools);
+                let round =
+                    mlx_job.split_round(boundary.as_ref(), &sampling, remaining, Some(&job_key), round_tools)?;
                 t_round += t0.elapsed();
                 rounds += 1;
                 let (text, reasoning, stop) = (round.text, round.reasoning, round.stop);
+                if let Some(tool_calls) = round.tool_calls {
+                    output.emitted_chunks += 1;
+                    let delta = StreamDelta {
+                        tool_calls: Some(tool_calls),
+                        ..Default::default()
+                    };
+                    parsed.merge_stream_delta(&delta);
+                    send_token_chunk_blocking(
+                        &runtime_handle,
+                        &control_stream,
+                        token_chunk_from_delta(job_id, stage_index, delta),
+                    )?;
+                }
                 if round.tokens.is_empty() && stop {
+                    if !text.is_empty() {
+                        let delta = StreamDelta {
+                            content: Some(text),
+                            ..Default::default()
+                        };
+                        parsed.merge_stream_delta(&delta);
+                        send_token_chunk_blocking(
+                            &runtime_handle,
+                            &control_stream,
+                            token_chunk_from_delta(job_id, stage_index, delta),
+                        )?;
+                    }
                     break;
                 }
                 output.tokens_sampled = output.tokens_sampled.saturating_add(round.tokens.len() as u32);
@@ -3059,6 +3090,7 @@ async fn handle_physical_downstream_mlx(
                         reasoning_content: Some(reasoning),
                         ..Default::default()
                     };
+                    parsed.merge_stream_delta(&delta);
                     send_token_chunk_blocking(
                         &runtime_handle,
                         &control_stream,
@@ -3071,6 +3103,7 @@ async fn handle_physical_downstream_mlx(
                         content: Some(text),
                         ..Default::default()
                     };
+                    parsed.merge_stream_delta(&delta);
                     send_token_chunk_blocking(
                         &runtime_handle,
                         &control_stream,
@@ -3100,6 +3133,12 @@ async fn handle_physical_downstream_mlx(
                         t_wire.as_secs_f64() * 1e3 / rounds.saturating_sub(1).max(1) as f64,
                     "split decode rounds"
                 );
+            }
+            // Only a reply with tool calls needs the parsed message (finish_reason "tool_calls"); without, the
+            // coordinator assembles content and reasoning from the stream as before.
+            if parsed.tool_calls.is_some() {
+                aqd_proto::think_prefill::sanitize_parsed_message(&mut parsed);
+                output.parsed = Some(parsed);
             }
             Ok(output)
         },

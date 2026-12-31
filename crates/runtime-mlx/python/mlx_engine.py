@@ -6202,6 +6202,8 @@ class MlxEngine:
         self.kv_bits: int | None = None
         self.sessions: dict[str, dict] = {}
         self.split_jobs: dict[str, SplitState] = {}
+        # stage 1: per-job tool-call splitter, kept apart from SplitState, which a round drops as it stops
+        self.split_tools: dict[str, ToolCallSplit] = {}
         self.batch = None
         self.jobs: dict[int, dict] = {}
         self._tok_wrap = None
@@ -8259,6 +8261,7 @@ class MlxEngine:
         if job_id:
             before = len(self.split_jobs)
             self._drop_split_state(str(job_id))
+            self.split_tools.pop(split_job_key(str(job_id)), None)
             dropped_split = len(self.split_jobs) < before
         if self.batch is None:
             return dropped_split
@@ -8518,6 +8521,40 @@ class MlxEngine:
             else:
                 hp = self._split_post_norm(h)
                 out.append((hp, self._logits_from_hidden_post(hp)))
+        return out
+
+    def split_tool_pass(self, req: dict, out: dict) -> dict:
+        """Stage 1: pull tool-call markup out of a split round's text into `tool_calls`, as the full-model path does
+        (`emit_generation_pieces`). The job's first round carries the request's `tools` / `tool_choice`; later rounds
+        reuse the splitter it set up, so a call cut across rounds still parses. Without tools the round is unchanged."""
+        key = split_job_key(req.get("job_id"))
+        if "tools" in req:
+            self.split_tools.pop(key, None)
+            try:
+                _, active, choice_wire = prepare_tools_request([], req.get("tools"), req.get("tool_choice"))
+            except ToolChoiceError:
+                active, choice_wire = None, None
+            split = self._tool_split(active, choice_wire)
+            if split.enabled:
+                while len(self.split_tools) >= MAX_SPLIT_JOBS:
+                    self.split_tools.pop(next(iter(self.split_tools)))
+                self.split_tools[key] = split
+        split = self.split_tools.get(key)
+        if split is None:
+            return out
+        pieces = split.feed(str(out.get("text") or ""))
+        if out.get("stop"):
+            pieces += split.flush()
+            self.split_tools.pop(key, None)
+        text, calls = [], []
+        for kind, piece in pieces:
+            if kind == "content":
+                text.append(str(piece or ""))
+            elif kind == "tool_call" and isinstance(piece, dict):
+                calls.append(piece)
+        out = {**out, "text": "".join(text)}
+        if calls:
+            out["tool_calls"] = calls
         return out
 
     def _split_round_gen(self, payload: bytes | None, sampling: dict, max_new: int, job_id: str | None = None):
@@ -9141,7 +9178,7 @@ def handle(req: dict) -> None:
         b64 = req.get("handoff_b64")
         result = ENGINE.split_round(_unb64(b64) if b64 else None, req.get("sampling") or {},
                                     int(req.get("max_new") or 1), req.get("job_id"))
-        emit({"id": req_id, "ok": True, **result})
+        emit({"id": req_id, "ok": True, **ENGINE.split_tool_pass(req, result)})
         return
     if cmd == "probe_costs":
         result = ENGINE.probe_costs(req["shapes"], int(req.get("context") or 512), int(req.get("reps") or 5))
@@ -9303,7 +9340,7 @@ def main() -> None:
                     clear_metal_cache()
                 emit({"id": r.get("id"), "ok": False, "error": str(exc), "trace": trace})
             elif r.get("cmd") == "split_round":
-                emit({"id": r.get("id"), "ok": True, **out})
+                emit({"id": r.get("id"), "ok": True, **ENGINE.split_tool_pass(r, out)})
             else:
                 emit({"id": r.get("id"), "ok": True, "handoff_b64": _b64(out)})
 
