@@ -601,7 +601,7 @@ impl<'m> Scheduler<'m> {
         let n = h.chunk_len as usize;
         anyhow::ensure!(n > 0 && h.hiddens.len() == n * self.n_embd_inp, "chunk hidden size mismatch");
         self.trim_seq_from(seq, h.chunk_start as i32)?;
-        let mut embd = EmbdBatch::new(n, self.n_embd_inp);
+        let mut embd = EmbdBatch::new(self.model, n, self.n_embd_inp);
         let mut view = Vec::with_capacity(n);
         for i in 0..n {
             let row = &h.hiddens[i * self.n_embd_inp..(i + 1) * self.n_embd_inp];
@@ -774,7 +774,7 @@ impl<'m> Scheduler<'m> {
             return Ok(());
         }
         let total: usize = jobs.iter().map(|j| j.2.len()).sum();
-        let mut embd = EmbdBatch::new(total, self.n_embd_inp);
+        let mut embd = EmbdBatch::new(self.model, total, self.n_embd_inp);
         let mut view = Vec::with_capacity(total);
         for (seq, rows, ids, pos, _) in &jobs {
             for (i, id) in ids.iter().enumerate() {

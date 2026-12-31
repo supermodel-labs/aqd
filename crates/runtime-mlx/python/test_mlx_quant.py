@@ -88,3 +88,32 @@ class MlxInferTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Qwen4NgramTableTests(unittest.TestCase):
+    """Qwen3.8-Flash-Next's PLE n-gram tables are 160 wide, which the 4-bit group size (64) does not divide, and hold
+    over half its weights. mlx-lm used to leave them in bf16 (a 161 GB package at "4 bit"); the pinned fork quantizes
+    them at group size 32 (`quant_group_size_fallback`). The tiny model's tables are 32 wide, off 64 the same way."""
+
+    def test_ngram_tables_are_quantized_and_load(self) -> None:
+        import json
+
+        import tiny_models
+
+        if not tiny_models.have_qwen4():
+            self.skipTest("mlx-lm without qwen4_exp")
+        import mlx.nn as nn
+        from mlx_lm import utils as lm_utils
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "qwen4"
+            tiny_models.build_qwen4(pkg)
+            quant = json.loads((pkg / "config.json").read_text())["quantization"]
+            tables = {k: v for k, v in quant.items() if ".ngram_embedding." in k}
+            self.assertTrue(tables, "no n-gram table was quantized")
+            self.assertTrue(all(v["group_size"] == 32 and v["bits"] == 4 for v in tables.values()), tables)
+
+            model, _ = lm_utils.load_model(pkg)
+            loaded = [m for path, m in model.named_modules() if ".ngram_embedding." in path]
+            self.assertTrue(loaded)
+            self.assertTrue(all(isinstance(m, nn.QuantizedEmbedding) and m.group_size == 32 for m in loaded))

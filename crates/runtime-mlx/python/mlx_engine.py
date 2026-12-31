@@ -6202,6 +6202,8 @@ class MlxEngine:
         self.kv_bits: int | None = None
         self.sessions: dict[str, dict] = {}
         self.split_jobs: dict[str, SplitState] = {}
+        # stage 1: per-job tool-call splitter, kept apart from SplitState, which a round drops as it stops
+        self.split_tools: dict[str, ToolCallSplit] = {}
         self.batch = None
         self.jobs: dict[int, dict] = {}
         self._tok_wrap = None
@@ -8259,6 +8261,7 @@ class MlxEngine:
         if job_id:
             before = len(self.split_jobs)
             self._drop_split_state(str(job_id))
+            self.split_tools.pop(split_job_key(str(job_id)), None)
             dropped_split = len(self.split_jobs) < before
         if self.batch is None:
             return dropped_split
@@ -8298,6 +8301,8 @@ class MlxEngine:
         job_id: str | None = None,
         tools=None,
         tool_choice=None,
+        enable_thinking: bool = False,
+        chat_template_kwargs: dict | None = None,
     ) -> None:
         import mlx.core as mx
 
@@ -8306,7 +8311,11 @@ class MlxEngine:
             messages, tools, tool_choice
         )
         tokens = self.tokenize_messages(
-            messages, tools=active_tools, tool_choice=choice_wire
+            messages,
+            enable_thinking=enable_thinking,
+            tools=active_tools,
+            tool_choice=choice_wire,
+            chat_template_kwargs=chat_template_kwargs,
         )
         slot.prompt_tokens = tokens
         slot.generated = []
@@ -8520,6 +8529,55 @@ class MlxEngine:
                 out.append((hp, self._logits_from_hidden_post(hp)))
         return out
 
+    def _split_reply_split(self, slot: SplitState) -> ThinkSplit:
+        """Stage 1's reasoning splitter for a job's reply. Stage 1 never renders the prompt, but the prefill brings its
+        ids: when the generation prompt left a think block open (Qwen with enable_thinking prefills `<think>`), the
+        reply starts inside it, as `ThinkSplit.from_prompt` decides on a full model. Otherwise the load-time answer
+        (Inkling's template always opens one)."""
+        tail = slot.prompt_tokens[-64:] if slot.prompt_tokens else []
+        try:
+            split = ThinkSplit.from_prompt(self.tokenizer.decode(list(tail)) if tail else "")
+        except Exception:
+            split = ThinkSplit(in_think=False)
+        if split.in_think:
+            return split
+        opens = bool(getattr(self, "_reply_opens_thinking", False))
+        return ThinkSplit(in_think=opens, mode=("inkling" if self._inkling else "think") if opens else None)
+
+    def split_tool_pass(self, req: dict, out: dict) -> dict:
+        """Stage 1: pull tool-call markup out of a split round's text into `tool_calls`, as the full-model path does
+        (`emit_generation_pieces`). The job's first round carries the request's `tools` / `tool_choice`; later rounds
+        reuse the splitter it set up, so a call cut across rounds still parses. Without tools the round is unchanged."""
+        key = split_job_key(req.get("job_id"))
+        if "tools" in req:
+            self.split_tools.pop(key, None)
+            try:
+                _, active, choice_wire = prepare_tools_request([], req.get("tools"), req.get("tool_choice"))
+            except ToolChoiceError:
+                active, choice_wire = None, None
+            split = self._tool_split(active, choice_wire)
+            if split.enabled:
+                while len(self.split_tools) >= MAX_SPLIT_JOBS:
+                    self.split_tools.pop(next(iter(self.split_tools)))
+                self.split_tools[key] = split
+        split = self.split_tools.get(key)
+        if split is None:
+            return out
+        pieces = split.feed(str(out.get("text") or ""))
+        if out.get("stop"):
+            pieces += split.flush()
+            self.split_tools.pop(key, None)
+        text, calls = [], []
+        for kind, piece in pieces:
+            if kind == "content":
+                text.append(str(piece or ""))
+            elif kind == "tool_call" and isinstance(piece, dict):
+                calls.append(piece)
+        out = {**out, "text": "".join(text)}
+        if calls:
+            out["tool_calls"] = calls
+        return out
+
     def _split_round_gen(self, payload: bytes | None, sampling: dict, max_new: int, job_id: str | None = None):
         import mlx.core as mx
         from mlx_lm.models.cache import KVCache
@@ -8590,8 +8648,7 @@ class MlxEngine:
         slot.rounds[0] += 1
         out, stop, text, reasoning = [], False, [], []
         if slot.reply_split is None:
-            opens = bool(getattr(self, "_reply_opens_thinking", False))
-            slot.reply_split = ThinkSplit(in_think=opens, mode="think" if opens else None)
+            slot.reply_split = self._split_reply_split(slot)
         eos = getattr(self.tokenizer, "eos_token_id", None)
         for token in emitted:
             out.append(token)
@@ -8885,12 +8942,7 @@ class MlxEngine:
                 token = int(mx.random.categorical(row / temp).item())
         raw = self.tokenizer.decode([token])
         if slot.reply_split is None:
-            slot.reply_split = ThinkSplit(
-                in_think=bool(getattr(self, "_reply_opens_thinking", False)),
-                mode="inkling" if getattr(self, "_reply_opens_thinking", False) and self._inkling else (
-                    "think" if getattr(self, "_reply_opens_thinking", False) else None
-                ),
-            )
+            slot.reply_split = self._split_reply_split(slot)
         pieces = slot.reply_split.feed(raw)
         text = "".join(piece for kind, piece in pieces if kind == "content")
         reasoning = "".join(piece for kind, piece in pieces if kind == "reasoning")
@@ -9115,6 +9167,8 @@ def handle(req: dict) -> None:
     if cmd == "prefill_export":
         tools = req.get("tools")
         tool_choice = req.get("tool_choice")
+        reasoning = req.get("reasoning") or {}
+        kwargs = reasoning.get("chat_template_kwargs")
         try:
             ENGINE.prefill_export(
                 req.get("messages") or [],
@@ -9123,6 +9177,8 @@ def handle(req: dict) -> None:
                 req.get("job_id"),
                 tools=tools,
                 tool_choice=tool_choice,
+                enable_thinking=bool(reasoning.get("enable_thinking", False)),
+                chat_template_kwargs=kwargs if isinstance(kwargs, dict) else None,
             )
         except ToolChoiceError as exc:
             emit({"id": req_id, "ok": False, "error": str(exc)})
@@ -9141,7 +9197,7 @@ def handle(req: dict) -> None:
         b64 = req.get("handoff_b64")
         result = ENGINE.split_round(_unb64(b64) if b64 else None, req.get("sampling") or {},
                                     int(req.get("max_new") or 1), req.get("job_id"))
-        emit({"id": req_id, "ok": True, **result})
+        emit({"id": req_id, "ok": True, **ENGINE.split_tool_pass(req, result)})
         return
     if cmd == "probe_costs":
         result = ENGINE.probe_costs(req["shapes"], int(req.get("context") or 512), int(req.get("reps") or 5))
@@ -9303,7 +9359,7 @@ def main() -> None:
                     clear_metal_cache()
                 emit({"id": r.get("id"), "ok": False, "error": str(exc), "trace": trace})
             elif r.get("cmd") == "split_round":
-                emit({"id": r.get("id"), "ok": True, **out})
+                emit({"id": r.get("id"), "ok": True, **ENGINE.split_tool_pass(r, out)})
             else:
                 emit({"id": r.get("id"), "ok": True, "handoff_b64": _b64(out)})
 

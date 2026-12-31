@@ -425,3 +425,118 @@ class ToolCallTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SplitToolPassTests(unittest.TestCase):
+    """Stage 1 of a split pulls tool calls out of round text (the full-model path does it in generate). Qwen3.8's
+    Qwen3-Coder XML call came back as plain content on an MLX split before."""
+
+    TOOLS = [{"type": "function", "function": {"name": "get_weather", "parameters": {
+        "type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+    CALL = "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"
+
+    def engine(self):
+        import mlx_engine
+
+        eng = mlx_engine.MlxEngine()
+        try:
+            from mlx_lm.tool_parsers import qwen3_coder
+        except ImportError as exc:
+            self.skipTest(str(exc))
+        eng.tokenizer = type("Tok", (), {"tool_call_start": "<tool_call>", "tool_call_end": "</tool_call>",
+                                         "tool_parser": staticmethod(qwen3_coder.parse_tool_call)})()
+        return eng
+
+    def rounds(self, eng, texts, job="j1", tools=True):
+        outs = []
+        for i, text in enumerate(texts):
+            req = {"job_id": job}
+            if i == 0 and tools:
+                req["tools"] = self.TOOLS
+                req["tool_choice"] = "auto"
+            outs.append(eng.split_tool_pass(req, {"tokens": [1], "text": text, "stop": i == len(texts) - 1}))
+        return outs
+
+    def test_a_call_cut_across_rounds_parses(self) -> None:
+        eng = self.engine()
+        cut = len(self.CALL) // 2
+        outs = self.rounds(eng, ["Let me check. ", self.CALL[:cut], self.CALL[cut:], ""])
+        self.assertEqual("".join(o["text"] for o in outs).strip(), "Let me check.")
+        calls = [c for o in outs for c in o.get("tool_calls", [])]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["function"]["name"], "get_weather")
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {"city": "Paris"})
+        self.assertNotIn("j1", eng.split_tools)  # dropped once the job stopped
+
+    def test_without_tools_the_text_is_untouched(self) -> None:
+        eng = self.engine()
+        outs = self.rounds(eng, ["plain ", self.CALL], tools=False)
+        self.assertEqual("".join(o["text"] for o in outs), "plain " + self.CALL)
+        self.assertFalse(any("tool_calls" in o for o in outs))
+
+    def test_cancel_drops_the_splitter(self) -> None:
+        eng = self.engine()
+        eng.split_tool_pass({"job_id": "j2", "tools": self.TOOLS}, {"text": "<tool_call>", "stop": False})
+        self.assertIn("j2", eng.split_tools)
+        eng.cancel_job("j2")
+        self.assertNotIn("j2", eng.split_tools)
+
+
+class SplitReplyThinkTests(unittest.TestCase):
+    """Stage 1 of a split never renders the prompt, so it reads from the prompt's ids whether the reply starts inside
+    a think block. It used to decide once at load (Inkling only), so a Qwen split with enable_thinking put the whole
+    trace in content."""
+
+    def engine(self, prompt: str, inkling_opens: bool = False):
+        import mlx_engine
+
+        eng = mlx_engine.MlxEngine()
+        eng.tokenizer = type("Tok", (), {"decode": staticmethod(lambda ids: prompt)})()
+        eng._reply_opens_thinking = inkling_opens
+        eng._inkling = inkling_opens
+        slot = mlx_engine.SplitState()
+        slot.prompt_tokens = list(range(10))
+        return eng, slot
+
+    def test_open_think_in_the_prompt_starts_the_reply_in_reasoning(self) -> None:
+        eng, slot = self.engine("<|im_start|>assistant\n<think>\n")
+        split = eng._split_reply_split(slot)
+        self.assertTrue(split.in_think)
+        pieces = split.feed("Add them up.</think>\n\n391")
+        self.assertEqual("".join(p for k, p in pieces if k == "reasoning").strip(), "Add them up.")
+        self.assertEqual("".join(p for k, p in pieces if k == "content").strip(), "391")
+
+    def test_thinking_off_leaves_the_reply_as_content(self) -> None:
+        eng, slot = self.engine("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+        self.assertFalse(eng._split_reply_split(slot).in_think)
+
+    def test_load_time_answer_still_applies_without_an_open_tag(self) -> None:
+        eng, slot = self.engine("<|im_start|>assistant\n", inkling_opens=True)
+        split = eng._split_reply_split(slot)
+        self.assertTrue(split.in_think)
+        self.assertEqual(split.mode, "inkling")
+
+
+class SplitPrefillRenderTests(unittest.TestCase):
+    """Stage 0 of an MLX split renders the prompt: it must use the request's reasoning options, or enable_thinking
+    is dropped and the model answers without thinking."""
+
+    def test_prefill_export_renders_with_the_requests_thinking_options(self) -> None:
+        import mlx_engine
+
+        eng = mlx_engine.MlxEngine()
+        seen = {}
+
+        class Stop(Exception):
+            pass
+
+        def fake_tokenize(messages, **kwargs):
+            seen.update(kwargs)
+            raise Stop
+
+        eng.tokenize_messages = fake_tokenize
+        with self.assertRaises(Stop):
+            eng.prefill_export([{"role": "user", "content": "hi"}], 64, 1, "j1",
+                               enable_thinking=True, chat_template_kwargs={"reasoning_effort": "low"})
+        self.assertTrue(seen["enable_thinking"])
+        self.assertEqual(seen["chat_template_kwargs"], {"reasoning_effort": "low"})

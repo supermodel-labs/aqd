@@ -1002,7 +1002,7 @@ impl LlamaEngine {
         for i in 0..seq_len {
             let row = &handoff.hiddens[i * n_embd..(i + 1) * n_embd];
             let want_logits = i + 1 == seq_len;
-            let mut embd = EmbdBatch::new(1, n_embd);
+            let mut embd = EmbdBatch::new(&self.model, 1, n_embd);
             embd.add(row, i as i32, want_logits)
                 .context("add boundary embedding")?;
             let mut batch = into_llama_batch(embd)?;

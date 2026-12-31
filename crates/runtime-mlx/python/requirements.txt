@@ -1,8 +1,10 @@
 mlx>=0.32.3
-# Inkling 2 Mini (inkling2_loop) and Qwen4 MoE (qwen4_moe) are not in a released mlx-lm. Branch aqd/inkling2-qwen4 of
-# the fork: ml-explore/mlx-lm#2086 (Inkling, incl. NVFP4/MXFP8 experts) with #2140's two commits (Qwen4 MoE) on top.
-# Back to ml-explore/mlx-lm once both merge.
-mlx-lm @ git+https://github.com/supermodel-labs/mlx-lm.git@68c05aa2bde03c0a6b2f8e838c164585b0423f68
+# Inkling 2 Mini (inkling2_loop) and Qwen4 MoE (qwen4_moe) are not in a released mlx-lm. Branch aqd/main of the fork,
+# where aqd's mlx-lm changes land (merged, never rewritten: every pinned commit must stay reachable for pip to fetch):
+# ml-explore/mlx-lm#2086 (Inkling, incl. NVFP4/MXFP8 experts), #2140's two commits (Qwen4 MoE), and qwen4_exp
+# quantizing its 160-wide PLE n-gram tables at group size 32 (quant_group_size_fallback).
+# Back to ml-explore/mlx-lm once the fork has nothing upstream lacks.
+mlx-lm @ git+https://github.com/supermodel-labs/mlx-lm.git@f059c31ff633b0b661941aa14afe4910062e00f7
 numpy>=1.26
 safetensors>=0.4
 huggingface_hub>=0.24
