@@ -1,6 +1,6 @@
 # Inference-only sidecar deps. Publish/convert uses requirements.txt.
 mlx>=0.32.3
-# Same pin as requirements.txt (mlx-lm#2086 Inkling + #2140 Qwen4 MoE).
-mlx-lm @ git+https://github.com/supermodel-labs/mlx-lm.git@68c05aa2bde03c0a6b2f8e838c164585b0423f68
+# Same pin as requirements.txt (mlx-lm#2086 Inkling + #2140 Qwen4 MoE + qwen4_exp n-gram table quantization).
+mlx-lm @ git+https://github.com/supermodel-labs/mlx-lm.git@f059c31ff633b0b661941aa14afe4910062e00f7
 numpy>=1.26
 safetensors>=0.4
