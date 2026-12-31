@@ -6296,10 +6296,6 @@ class MlxEngine:
             if cap:
                 # Model.__call__'s own compiled softcap, so split logits match the whole model's bit for bit.
                 self._softcap = lambda logits: logit_softcap(cap, logits)
-            if self.role != "full" and (text.hidden_size_per_layer_input or text.num_kv_shared_layers):
-                # Per-layer inputs read every token id on every layer, and KV-shared layers read earlier layers'
-                # caches: neither crosses a stage boundary (mlx_split.gemma4_cut_error refuses such splits).
-                raise RuntimeError("gemma4 split: per-layer inputs and KV-shared layers can't be split across stages")
         _promote_nested_args(self.model)
         if _install_glm4_moe_lite_decode_compile(self.model):
             log_mlx("glm4_moe_lite decode sections compiled")
@@ -6356,6 +6352,13 @@ class MlxEngine:
                 self.n_layers = len(keep)
                 self.role = "upstream" if layer_start == 0 else "downstream"
                 self.layer_start = layer_start
+        if self._gemma4 and self.role != "full":
+            text = _transformer_trunk(self.model).config
+            if text.hidden_size_per_layer_input or text.num_kv_shared_layers:
+                # Per-layer inputs read every token id on every layer, and KV-shared layers read earlier layers'
+                # caches: neither crosses a stage boundary (mlx_split.gemma4_cut_error refuses such splits).
+                # Checked after the role is final, so a layer range on a full package is refused too.
+                raise RuntimeError("gemma4 split: per-layer inputs and KV-shared layers can't be split across stages")
         if self._qwen4 and self.role != "full":
             # The hyper-connection streams cross the split: hc_count hidden states per token.
             self.hidden_dim = self._model_hidden * int(self._inner().hc)
